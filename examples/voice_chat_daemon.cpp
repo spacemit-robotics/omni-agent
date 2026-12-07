@@ -620,6 +620,7 @@ std::string EffectiveLlmUrl(const DaemonConfig& cfg) {
 }
 
 bool ShouldStartLocalLlm(const DaemonConfig& cfg) {
+    if (cfg.bus.external_brain) return false;  // 外部大脑模式不用自带 LLM
     return cfg.llm.auto_start_server && cfg.llm.api_base.empty();
 }
 
@@ -663,6 +664,37 @@ bool EnsureWakeAckAudio(const DaemonConfig& cfg) {
     }
     std::cerr << "[info] wake ack audio ready: " << cfg.wake.ack_audio << "\n";
     return true;
+}
+
+// voice_chat_aec 启动预热时播放的提示语（“系统加载中”），缺失时它改放扫频。
+const char kAecWarmupAudio[] =
+    "~/.cache/models/assets/audio/027_system_loading.wav";
+const char kAecWarmupAudioUrl[] =
+    "https://archive.spacemit.com/spacemit-ai/model_zoo/assets/audio/"
+    "027_system_loading.wav";
+
+// Best effort: without the prompt voice_chat_aec plays the sweep instead.
+void EnsureAecWarmupAudio(const DaemonConfig& cfg) {
+    if (cfg.mode != "voice_chat_aec") {
+        return;
+    }
+    const char* wav = std::getenv("AEC_WARMUP_WAV");
+    const char* secs = std::getenv("AEC_WARMUP_SECONDS");
+    if ((wav && *wav) || (secs && *secs && std::atof(secs) <= 0.0)) {
+        return;
+    }
+    const std::string path = omni_agent::ExpandUser(kAecWarmupAudio);
+    if (FileExists(path)) {
+        return;
+    }
+    std::cerr << "[info] downloading AEC warm-up prompt " << kAecWarmupAudioUrl
+        << "\n";
+    std::string error;
+    if (!DownloadFile(kAecWarmupAudioUrl, path, &error)) {
+        std::cerr << "[warn] 下载预热提示语失败，预热改放扫频: " << error << "\n";
+        return;
+    }
+    std::cerr << "[info] AEC warm-up prompt ready: " << path << "\n";
 }
 
 bool SetSocketTimeout(int fd, int timeout_ms) {
@@ -1343,6 +1375,22 @@ int CmdStart(int argc, char** argv) {
     if (cfg.mode == "voice_chat" && cfg.aec_status.loaded) {
         std::cerr << "[info] aec.json ignored in voice_chat mode\n";
     }
+    if (cfg.mode == "voice_chat" && cfg.bus.external_brain) {
+        // 不能退回自带 LLM：那样两个大脑会同时回答。
+        std::cerr << "错误: bus.external_brain 需要 voice_chat_aec 模式（语音总线仅 voice_chat_aec 支持）\n";
+        return 1;
+    }
+    if (cfg.mode == "voice_chat" && cfg.bus.enabled) {
+        std::cerr << "[info] bus.enabled ignored in voice_chat mode (语音总线仅 voice_chat_aec 支持)\n";
+    }
+    if (cfg.mode == "voice_chat" &&
+            (cfg.vad.wake_threshold > 0.0f || cfg.asr.require_cjk || cfg.audio.playback_peak_dbfs != 0.0f)) {
+        std::cerr << "[info] vad.wake_threshold / asr.require_cjk / audio.playback_peak_dbfs "
+            << "ignored in voice_chat mode (仅 voice_chat_aec 支持)\n";
+    }
+    if (cfg.bus.external_brain) {
+        std::cerr << "[info] bus.external_brain: 识别结果交给语音总线订阅方，不启动自带 LLM / MCP\n";
+    }
     if (cfg.mode == "voice_chat" && cfg.wake.enabled && cfg.wake.source == "kws") {
         std::cerr << "错误: wake.source=kws 需要 AEC 模式 (mode voice_chat_aec 或 --aec)；"
             << "voice_chat 模式请改用 wake.source=hid\n";
@@ -1372,7 +1420,7 @@ int CmdStart(int argc, char** argv) {
     const bool start_local_asr = ShouldStartLocalAsr(cfg);
     const std::string llm_url = EffectiveLlmUrl(cfg);
     const std::string asr_endpoint = EffectiveAsrEndpoint(cfg);
-    if (!cfg.llm.api_base.empty()) {
+    if (!cfg.bus.external_brain && !cfg.llm.api_base.empty()) {
         std::cerr << "[info] using external/cloud LLM API: " << llm_url << "\n";
     }
     if (IsQwen3Asr(cfg.asr.engine) && !start_local_asr) {
@@ -1428,6 +1476,7 @@ int CmdStart(int argc, char** argv) {
     if (!EnsureWakeAckAudio(cfg)) {
         return 1;
     }
+    EnsureAecWarmupAudio(cfg);
 
     // 5. 音频设备解析
     int input_id = cfg.audio.input_device_id;
@@ -1515,7 +1564,7 @@ int CmdStart(int argc, char** argv) {
     }
 
     bool mcp_auto_started = false;
-    if (!EnsureConfiguredMcpExampleServices(cfg, mcp_auto_started)) {
+    if (!cfg.bus.external_brain && !EnsureConfiguredMcpExampleServices(cfg, mcp_auto_started)) {
         return 1;
     }
 
@@ -1527,7 +1576,7 @@ int CmdStart(int argc, char** argv) {
     };
 
     std::string mcp_config_path;
-    if (!WriteMcpResolvedConfig(cfg, mcp_config_path)) {
+    if (!cfg.bus.external_brain && !WriteMcpResolvedConfig(cfg, mcp_config_path)) {
         stop_mcp_if_started();
         return 1;
     }
@@ -1773,6 +1822,30 @@ int CmdStart(int argc, char** argv) {
         vc_args.push_back(cfg.startup_greeting);
     }
     if (cfg.mode == "voice_chat_aec") {
+        if (cfg.bus.enabled && cfg.bus.socket.empty()) {
+            vc_args.push_back("--bus");
+        } else if (cfg.bus.enabled) {
+            vc_args.push_back("--bus-socket");
+            vc_args.push_back(cfg.bus.socket);
+        }
+        if (cfg.bus.enabled && !cfg.bus.socket_group.empty()) {
+            vc_args.push_back("--bus-socket-group");
+            vc_args.push_back(cfg.bus.socket_group);
+        }
+        if (cfg.bus.external_brain) {
+            vc_args.push_back("--external-brain");
+        }
+        if (cfg.vad.wake_threshold > 0.0f) {
+            vc_args.push_back("--wake-vad-threshold");
+            vc_args.push_back(std::to_string(cfg.vad.wake_threshold));
+        }
+        if (cfg.asr.require_cjk) {
+            vc_args.push_back("--asr-require-cjk");
+        }
+        if (cfg.audio.playback_peak_dbfs != 0.0f) {
+            vc_args.push_back("--playback-peak-dbfs");
+            vc_args.push_back(std::to_string(cfg.audio.playback_peak_dbfs));
+        }
         vc_args.push_back("--sample-rate");
         vc_args.push_back(std::to_string(aec_sample_rate));
         vc_args.push_back("--capture-channels");
@@ -1987,7 +2060,7 @@ int CmdStart(int argc, char** argv) {
     }
 
     std::vector<std::pair<std::string, std::string>> vc_env;
-    if (!cfg.llm.api_key.empty()) {
+    if (!cfg.bus.external_brain && !cfg.llm.api_key.empty()) {  // 外部大脑模式用不到 LLM 密钥
         vc_env.push_back({"OPENAI_API_KEY", cfg.llm.api_key});
     }
 

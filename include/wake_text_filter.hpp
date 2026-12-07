@@ -36,6 +36,9 @@ WakeAsrTextFilterResult filterWakeAsrText(
 bool shouldDropUnmatchedWakeAsr(
     bool contains_wake_event,
     int post_wake_speech_frames);
+// UTF-8 文本里有没有汉字（CJK 统一表意文字基本区和扩展 A）。纯中文部署用它丢掉
+// 噪声、回声尾巴被识别成的外文短句。
+bool containsCjk(const std::string& text);
 
 }  // namespace omni_agent
 

@@ -208,6 +208,72 @@ int main(int argc, char** argv) {
     require(config.voice_chat_status.error.empty(), "AEC dump config must parse");
     require(config.debug.save_aec_dump, "debug.save_aec_dump must parse");
     require(config.debug.aec_dump_dir == "/data/aec_dumps", "debug.aec_dump_dir must parse");
+    require(!config.bus.enabled && config.bus.socket.empty(), "voice bus must default to off");
+
+    writeVoiceConfig(config_dir, R"({
+        "bus": {"enabled": true, "socket": "~/omni/voice.sock"}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "bus config must parse");
+    require(config.bus.enabled, "bus.enabled must parse");
+    require(config.bus.socket == omni_agent::ExpandUser("~/omni/voice.sock") &&
+        config.bus.socket.front() == '/', "bus.socket must parse and expand ~");
+    require(!config.bus.external_brain, "external brain must default to off");
+    require(config.bus.socket_group.empty(), "socket group must default to empty (0600)");
+
+    writeVoiceConfig(config_dir, R"({
+        "bus": {"enabled": true, "socket": "/run/omni_agent/voice.sock", "socket_group": "robot-agent"}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "bus.socket_group must parse");
+    require(config.bus.socket_group == "robot-agent", "bus.socket_group value");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["socket_group"] ==
+        "robot-agent", "bus.socket_group must show in config-show");
+
+    writeVoiceConfig(config_dir, R"({"bus": {"enabled": true, "external_brain": true}})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty() && config.bus.external_brain, "bus.external_brain must parse");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["external_brain"] ==
+        true, "bus.external_brain must show in config-show");
+
+    writeVoiceConfig(config_dir, R"({
+        "vad": {"wake_threshold": 0.35},
+        "asr": {"require_cjk": true}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "field tuning config must parse");
+    require(config.vad.wake_threshold == 0.35f, "vad.wake_threshold must parse");
+    require(config.vad.threshold == 0.8f, "vad.wake_threshold must not touch vad.threshold");
+    require(config.asr.require_cjk, "asr.require_cjk must parse");
+    {
+        const auto dumped = nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"];
+        require(dumped["vad"]["wake_threshold"] == 0.35f && dumped["asr"]["require_cjk"] == true,
+            "field tuning must show in config-show");
+    }
+
+    writeVoiceConfig(config_dir, R"({"audio": {"playback_peak_dbfs": -3.5}})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty() && config.audio.playback_peak_dbfs == -3.5f,
+        "audio.playback_peak_dbfs must parse");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["audio"]["playback_peak_dbfs"] ==
+        -3.5f, "audio.playback_peak_dbfs must show in config-show");
+
+    for (const char* bad : {
+            R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})",
+            R"({"bus": {"enabled": false, "external_brain": true}})",
+            R"({"vad": {"wake_threshold": 1.0}})",
+            R"({"vad": {"wake_threshold": -0.1}})",
+            R"({"audio": {"playback_peak_dbfs": 1.0}})",
+            R"({"audio": {"playback_peak_dbfs": -40.0}})"}) {
+        writeVoiceConfig(config_dir, bad);
+        config = omni_agent::LoadConfig(config_dir);
+        require(!config.voice_chat_status.error.empty(), std::string("must be rejected: ") + bad);
+    }
+
+    writeVoiceConfig(config_dir, R"({})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.vad.wake_threshold == 0.0f && !config.asr.require_cjk, "field tuning must default to off");
+    require(config.audio.playback_peak_dbfs == 0.0f, "the playback limiter must default to off");
 
     writeVoiceConfig(config_dir, R"({
         "wake": {
@@ -292,6 +358,15 @@ int main(int argc, char** argv) {
     require(
         !config.voice_chat_status.error.empty(),
         "malformed voice_chat.json must report a load error");
+
+    require(omni_agent::containsCjk("去门口"), "Chinese text must count as CJK");
+    require(omni_agent::containsCjk("OK，走吧"), "mixed text with Chinese must count as CJK");
+    require(omni_agent::containsCjk("\xE3\x90\x80"), "CJK extension A (U+3400) must count");
+    require(!omni_agent::containsCjk("Giuse sẽ."), "a misrecognised foreign phrase must not count");
+    require(!omni_agent::containsCjk("，。！？"), "Chinese punctuation alone must not count");
+    require(!omni_agent::containsCjk("こんにちは"), "kana must not count");
+    require(!omni_agent::containsCjk(""), "empty text must not count");
+    require(!omni_agent::containsCjk("\xE4\xB8"), "a truncated sequence must not count");
 
     std::cout << "PASS --wake-config-contract" << std::endl;
     return 0;

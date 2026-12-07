@@ -31,6 +31,9 @@ struct AudioCfg {
     int playback_channels = 2;
     // 1-based；多声道采集时送入 AEC/VAD/ASR 的主路。
     int speech_channel = 1;
+    // 播放峰值上限，单位 dBFS，(-40, 0)；0 关闭。仅 voice_chat_aec。
+    // SPV 板峰值超过约 -3 dBFS 时输出会断 1~2 ms 出咔哒声（狗上 PCM 96 实测，-3.9 dBFS 正常）。
+    float playback_peak_dbfs = 0.0f;
 };
 
 struct AudioFrontendCfg {
@@ -55,6 +58,9 @@ struct VadCfg {
     float threshold = 0.8f;
     // 语音结束前需要持续静音的时长，单位秒。
     float silence_duration = 0.5f;
+    // 唤醒会话内（唤醒后等命令）的 VAD 阈值，(0, 1)；0 表示同 threshold。仅 voice_chat_aec。
+    // 几米外说话进麦只有约 -35 dBFS，silero 在 0.4 上下（狗上实测）；会话外仍用 threshold 挡住旁人说话。
+    float wake_threshold = 0.0f;
 };
 
 struct AsrCfg {
@@ -93,6 +99,9 @@ struct AsrCfg {
     int startup_timeout = 120;
     // 追加给 Qwen3-ASR llama-server 的原始参数。
     std::vector<std::string> extra_args;
+    // 识别结果不含汉字时按误识别丢弃（纯中文部署；Qwen3-ASR 会把噪声和回声尾巴识别成外文短句）。
+    // 仅 voice_chat_aec。
+    bool require_cjk = false;
 };
 
 struct KwsWakeCfg {
@@ -158,6 +167,19 @@ struct DebugCfg {
     bool save_aec_dump = false;
     // AEC 调试音频根目录；每次启动在其下建一个与日志同名时间戳的子目录。
     std::string aec_dump_dir = "~/.cache/omni_agent/aec_dumps";
+};
+
+struct BusCfg {
+    // 是否开启本机语音总线（仅 voice_chat_aec 模式）。
+    bool enabled = false;
+    // socket 路径；空字符串表示 $XDG_RUNTIME_DIR/omni_agent/voice.sock（没有该变量时 ~/.cache/omni_agent/voice.sock）。
+    std::string socket;
+    // socket 的属组；非空时 socket 0660，同组的进程也能连（例如另一个用户跑的大脑）。
+    // 空 = 0600，只有同一用户能连。须同时 enabled，daemon 要在这个组里。
+    std::string socket_group;
+    // 外部大脑：识别结果只经总线 asr.final 交给订阅方，不调自带 LLM / MCP，也不拉起 llama-server；
+    // 说话走总线 say。须同时 enabled。
+    bool external_brain = false;
 };
 
 struct LlmCfg {
@@ -292,6 +314,7 @@ struct DaemonConfig {
     AsrCfg asr;
     WakeCfg wake;
     DebugCfg debug;
+    BusCfg bus;
     // 子进程完全初始化后播放的开机问候；空字符串表示不播放。
     std::string startup_greeting = "你好，请问有什么可以帮到您？";
     LlmCfg llm;

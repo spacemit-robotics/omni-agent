@@ -5,7 +5,9 @@
 
 #include "kws_wake_listener.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <utility>
@@ -88,8 +90,17 @@ void KwsWakeListener::Feed(const float* samples, size_t count) {
     if (!running_ || samples == nullptr || count == 0) {
         return;
     }
+    // The engine rejects a whole block holding a sample outside [-1, 1] and resets its decoder,
+    // dropping 2.58 s of history. The KWS input (echo null or AEC3 output) goes past full scale
+    // on loud footsteps: go2edu 2026-11-09, 559 blocks while walking, at times ~5 resets a second
+    // for 20 s. Limit it here, as the 16-bit dumps do, so recordings replay the way KWS heard them.
+    clipped_.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        const float v = samples[i];
+        clipped_[i] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
+    }
     // Rejections and queue overflows are reported through OnError; listening continues.
-    engine_->SendAudioFrame(samples, count);
+    engine_->SendAudioFrame(clipped_.data(), count);
 }
 
 void KwsWakeListener::Stop() {

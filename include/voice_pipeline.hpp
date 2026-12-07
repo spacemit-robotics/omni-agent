@@ -74,7 +74,14 @@ struct VoicePipelineContext {
 #endif
 };
 
+enum class TurnStatus { kCompleted, kInterrupted, kFailed };
+
+const char* turnStatusName(TurnStatus status);
+
 void playStartupGreeting(VoicePipelineContext& ctx, const std::string& greeting);
-void processText(VoicePipelineContext& ctx, const std::string& text);
+TurnStatus processText(VoicePipelineContext& ctx, const std::string& text);
+// 不经 LLM，直接合成并播放 text，等播完（或被唤醒打断）才返回。调用方负责先把 g_processing 置 true、
+// g_barge_in 置 false：这里不清 g_barge_in，否则开播前到达的打断会丢。
+TurnStatus speakText(VoicePipelineContext& ctx, const std::string& text);
 
 #endif  // VOICE_PIPELINE_HPP

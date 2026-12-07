@@ -12,6 +12,11 @@
  */
 
 #include "aec_duplex_processor.hpp"
+#include "byte_slip_detector.hpp"
+#include "peak_limiter.hpp"
+
+#include <pthread.h>
+#include <sched.h>
 
 // WebRTC includes
 // Internal AEC3 headers need the library's own platform defines to parse.
@@ -235,6 +240,16 @@ AecDuplexProcessor::AecDuplexProcessor(const Config& config)
     if (const char* qm = std::getenv("AEC_QUEUE_MAX")) {
         const long v = std::atol(qm);
         if (v >= 10 && v <= 100000) queue_max_ = static_cast<size_t>(v);
+    }
+    if (const char* sc = std::getenv("AEC_BYTE_SLIP_CHECK")) {
+        slip_check_ = !(sc[0] == '0' || sc[0] == 'n' || sc[0] == 'f');
+    }
+    if (const char* ts = std::getenv("AEC_TEST_BYTE_SLIP_S")) {
+        test_slip_after_s_ = std::max(0.0, std::atof(ts));
+    }
+    if (const char* rp = std::getenv("AEC_CAPTURE_RT_PRIO")) {
+        const long v = std::atol(rp);
+        if (v >= 0 && v <= 98) capture_rt_prio_ = static_cast<int>(v);
     }
     if (delay_samples_ >= history_samples) {
         delay_samples_ = history_samples - config_.frames_per_buffer;
@@ -476,8 +491,13 @@ bool AecDuplexProcessor::start() {
     processing_running_ = true;
     processing_thread_ = std::thread(&AecDuplexProcessor::processingLoop, this);
 
-    if (!duplex_->Start(config_.sample_rate, config_.capture_channels,
-                        config_.playback_channels, config_.frames_per_buffer)) {
+    bool started;
+    {
+        std::lock_guard<std::mutex> lock(duplex_mutex_);
+        started = duplex_->Start(config_.sample_rate, config_.capture_channels,
+            config_.playback_channels, config_.frames_per_buffer);
+    }
+    if (!started) {
         std::cerr << "[AecDuplex] Failed to start duplex stream" << std::endl;
         // Stop processing thread on failure
         processing_running_ = false;
@@ -499,6 +519,7 @@ void AecDuplexProcessor::stop() {
     is_running_ = false;
 
     if (duplex_) {
+        std::lock_guard<std::mutex> lock(duplex_mutex_);   // waits out a reopen in progress
         duplex_->Stop();
     }
 
@@ -520,12 +541,39 @@ void AecDuplexProcessor::stop() {
     std::cout << "[AecDuplex] Stopped" << std::endl;
 }
 
+// Called from the processing thread. Closing releases the ALSA device, which is what
+// realigns a stream that slipped a byte (an overrun's prepare/start does not).
+bool AecDuplexProcessor::reopenCapture() {
+    std::lock_guard<std::mutex> lock(duplex_mutex_);
+    if (!is_running_ || !duplex_) return false;
+    duplex_->Close();
+    if (!duplex_->Start(config_.sample_rate, config_.capture_channels,
+                        config_.playback_channels, config_.frames_per_buffer)) {
+        std::cout << "[AecDuplex] cannot reopen the duplex stream, retrying in 2 s" << std::endl;
+        return false;
+    }
+    const uint64_t n = stat_capture_reopens_.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::cout << "[AecDuplex] duplex stream reopened (" << n << " so far)" << std::endl;
+    return true;
+}
+
 // ============================================================================
 // Duplex Audio Callback (runs in real-time audio thread)
 // ============================================================================
 
 void AecDuplexProcessor::onDuplexAudio(const float* input, float* output,
     size_t frames, int input_channels, int output_channels) {
+    if (capture_rt_prio_ > 0) {
+        thread_local bool prio_tried = false;   // PortAudio starts a new thread for every stream
+        if (!prio_tried) {
+            prio_tried = true;
+            sched_param sp{};
+            sp.sched_priority = capture_rt_prio_;
+            capture_rt_result_.store(pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp),
+                std::memory_order_relaxed);
+        }
+    }
+
     // Step 1: Fill output buffer from playback queue (must be fast!)
     fillOutputBuffer(output, frames, output_channels);
     if (idle_dither_amp_ > 0.0f && output && output_channels > 0) {
@@ -574,7 +622,7 @@ void AecDuplexProcessor::onDuplexAudio(const float* input, float* output,
         for (size_t i = 0; i < frames; ++i) {
             frame.input[i] = input[i * static_cast<size_t>(input_channels) + speech_idx];
         }
-        if (raw_audio_callback_ || !dump_dir_.empty() || echo_null_) {
+        if (raw_audio_callback_ || !dump_dir_.empty() || echo_null_ || slip_check_) {
             frame.raw_channels = input_channels;
             frame.raw_input.assign(input, input + frames * static_cast<size_t>(input_channels));
         }
@@ -641,23 +689,79 @@ void AecDuplexProcessor::processingLoop() {
         }
     }
 
+    omni_agent::ByteSlipDetector slip(static_cast<size_t>(config_.sample_rate / 2) *
+        static_cast<size_t>(config_.capture_channels));
+    uint64_t frames_since_open = 0;
+    bool capture_down = false;   // a reopen failed: no callbacks until a retry succeeds
+    auto next_reopen = std::chrono::steady_clock::now();
+    bool test_slip = test_slip_after_s_ > 0.0;
+    uint16_t test_prev = 0;
+    uint64_t xruns_seen = 0;
+    auto xrun_logged_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+
     while (processing_running_) {
         AudioFrame frame;
 
         // Wait for audio frame
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
-            queue_cv_.wait(lock, [this] {
+            queue_cv_.wait_for(lock, std::chrono::seconds(1), [this] {
                 return !audio_queue_.empty() || !processing_running_;
             });
 
             if (!processing_running_) break;
-            if (audio_queue_.empty()) continue;
+            if (audio_queue_.empty()) {
+                lock.unlock();
+                if (capture_down && std::chrono::steady_clock::now() >= next_reopen) {
+                    capture_down = !reopenCapture();
+                    next_reopen = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                }
+                continue;
+            }
 
             frame = std::move(audio_queue_.front());
             audio_queue_.pop();
         }
         const auto t_frame0 = std::chrono::steady_clock::now();
+
+        if (const int rt = capture_rt_result_.exchange(-1, std::memory_order_relaxed); rt >= 0) {
+            if (rt == 0) {
+                std::cout << "[AecDuplex] audio callback thread runs SCHED_FIFO " << capture_rt_prio_ << std::endl;
+            } else {
+                std::cout << "[AecDuplex] cannot run the audio callback thread SCHED_FIFO " << capture_rt_prio_
+                    << ": " << std::strerror(rt) << std::endl;
+            }
+        }
+        if (const uint64_t xr = duplex_->GetXrunCount(); xr != xruns_seen) {
+            if (xr < xruns_seen) xruns_seen = 0;   // reopened: the counter restarted
+            if (xr > xruns_seen && t_frame0 - xrun_logged_at >= std::chrono::seconds(1)) {
+                std::cout << "[AecDuplex] audio xrun +" << (xr - xruns_seen) << " (" << xr
+                    << " since the stream opened)" << std::endl;
+                xruns_seen = xr;
+                xrun_logged_at = t_frame0;
+            }
+        }
+        frames_since_open += frame.input.size();
+        if (test_slip && !frame.raw_input.empty() &&
+                frames_since_open >= static_cast<uint64_t>(test_slip_after_s_ * config_.sample_rate)) {
+            // Each sample becomes the previous one's high byte and its own low byte, one byte off
+            for (float& v : frame.raw_input) {
+                const long s = std::clamp(std::lround(static_cast<double>(v) * 32768.0), -32768L, 32767L);
+                const auto u = static_cast<uint16_t>(static_cast<int16_t>(s));
+                v = static_cast<int16_t>(static_cast<uint16_t>((test_prev >> 8) | ((u & 0xFFu) << 8))) / 32768.0f;
+                test_prev = u;
+            }
+        }
+        if (slip_check_ && !frame.raw_input.empty() &&
+                slip.Feed(frame.raw_input.data(), frame.raw_input.size())) {
+            std::cout << "[AecDuplex] capture stream is one byte off (every channel is full-scale noise; "
+                << duplex_->GetXrunCount() << " xruns since it opened), reopening it" << std::endl;
+            test_slip = false;
+            capture_down = !reopenCapture();
+            next_reopen = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            slip.Reset();
+            frames_since_open = 0;
+        }
 
         if (raw_audio_callback_ && !frame.raw_input.empty()) {
             raw_audio_callback_(frame.raw_input.data(),
@@ -775,7 +879,7 @@ void AecDuplexProcessor::processingLoop() {
     }
     std::cout << "[AecDuplex] Processing thread stopped: cb=" << stat_cb_frames_.load()
         << " dropped=" << stat_dropped_frames_.load() << " q_hwm=" << stat_queue_hwm_.load()
-        << " queue_max=" << queue_max_ << std::endl;
+        << " queue_max=" << queue_max_ << " reopens=" << stat_capture_reopens_.load() << std::endl;
 }
 
 size_t AecDuplexProcessor::fillOutputBuffer(float* output, size_t frames,
@@ -942,6 +1046,9 @@ void AecDuplexProcessor::enqueuePlayback(const float* samples, size_t count, int
     } else {
         resampled.assign(samples, samples + count);
     }
+
+    omni_agent::limitPeaks(resampled, omni_agent::peakLimitFromDbfs(config_.playback_peak_dbfs),
+        config_.sample_rate);
 
     PlaybackBuffer buffer;
     buffer.samples = std::move(resampled);

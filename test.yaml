@@ -45,3 +45,38 @@ tests:
     workdir: sdk
     command: |
       bash application/native/omni_agent/tests/test_daemon_config.sh
+  - name: omni-agent-voice-bus
+    description: Verifies the local voice bus protocol, ordered fan-out, slow-client disconnect, and socket-path safety.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_voice_bus.sh
+
+  - name: omni-agent-peak-limiter
+    description: Verifies the playback peak limiter keeps peaks under the ceiling, leaves quiet audio untouched, and ramps its gain.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_peak_limiter.sh
+
+  - name: omni-agent-byte-slip-detector
+    description: Verifies the capture byte-slip check stays quiet on clean audio (quiet, speech, playback, clipping, silence) and reports a stream that slipped one byte within 1.5 s.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_byte_slip_detector.sh
+
+  - name: omni-agent-speech-split
+    description: Verifies say text is split into clauses for streaming TTS without breaking numbers like 0.5, 1,000 and 10:30.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_speech_split.sh

@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace SpacemiT {
 class KwsEngine;
@@ -50,6 +51,7 @@ private:
     mutable std::mutex mutex_;
     std::unique_ptr<SpacemiT::KwsEngine> engine_;
     bool running_ = false;
+    std::vector<float> clipped_;   // Feed's copy of the block, limited to [-1, 1]
 };
 
 }  // namespace omni_agent

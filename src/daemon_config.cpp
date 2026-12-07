@@ -37,7 +37,8 @@ const char* kVoiceChatConfigTemplate = R"({
         "playback_rate":    16000,
         "capture_channels": 4,
         "playback_channels": 2,
-        "speech_channel":   1
+        "speech_channel":   1,
+        "playback_peak_dbfs": 0.0
     },
     "audio_frontend": {
         "enabled":                 true,
@@ -65,7 +66,8 @@ const char* kVoiceChatConfigTemplate = R"({
     "tts": "matcha:zh-en",
     "vad": {
         "threshold":        0.8,
-        "silence_duration": 0.5
+        "silence_duration": 0.5,
+        "wake_threshold":   0.0
     },
     "asr": {
         "engine":             "qwen3-asr",
@@ -83,7 +85,8 @@ const char* kVoiceChatConfigTemplate = R"({
         "ctx_size":           4096,
         "threads":            4,
         "startup_timeout":    120,
-        "extra_args":         []
+        "extra_args":         [],
+        "require_cjk":        false
     },
     "wake": {
         "enabled": false,
@@ -124,6 +127,12 @@ const char* kVoiceChatConfigTemplate = R"({
         "save_tts_audio_file": "tts_debug.wav",
         "save_aec_dump": false,
         "aec_dump_dir":  "~/.cache/omni_agent/aec_dumps"
+    },
+    "bus": {
+        "enabled": false,
+        "socket":  "",
+        "socket_group": "",
+        "external_brain": false
     },
     "startup_greeting": "你好，请问有什么可以帮到您？",
     "log_dir":  "~/.cache/omni_agent/logs",
@@ -266,6 +275,11 @@ void ParseAudio(const json& j, AudioCfg& audio) {
     GetOpt(a, "capture_channels", audio.capture_channels);
     GetOpt(a, "playback_channels", audio.playback_channels);
     GetOpt(a, "speech_channel", audio.speech_channel);
+    GetOpt(a, "playback_peak_dbfs", audio.playback_peak_dbfs);
+    if (audio.playback_peak_dbfs != 0.0f &&
+            !(audio.playback_peak_dbfs > -40.0f && audio.playback_peak_dbfs < 0.0f)) {
+        throw std::runtime_error("audio.playback_peak_dbfs must be 0 (off) or in (-40, 0)");
+    }
 }
 
 void ParseAudioFrontend(const json& j, AudioFrontendCfg& frontend) {
@@ -408,6 +422,7 @@ void ParseAsr(const json& j, AsrCfg& asr) {
     GetOpt(a, "threads", asr.threads);
     GetOpt(a, "startup_timeout", asr.startup_timeout);
     GetOpt(a, "extra_args", asr.extra_args);
+    GetOpt(a, "require_cjk", asr.require_cjk);
 }
 
 void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
@@ -419,6 +434,7 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     AsrCfg asr = cfg.asr;
     WakeCfg wake = cfg.wake;
     DebugCfg debug = cfg.debug;
+    BusCfg bus = cfg.bus;
     DoaCfg doa = cfg.doa;
     std::string startup_greeting = cfg.startup_greeting;
     std::string log_dir = cfg.log_dir;
@@ -432,6 +448,10 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     if (auto it = j.find("vad"); it != j.end() && it->is_object()) {
         GetOpt(*it, "threshold", vad.threshold);
         GetOpt(*it, "silence_duration", vad.silence_duration);
+        GetOpt(*it, "wake_threshold", vad.wake_threshold);
+    }
+    if (vad.wake_threshold != 0.0f && !(vad.wake_threshold > 0.0f && vad.wake_threshold < 1.0f)) {
+        throw std::runtime_error("vad.wake_threshold must be 0 (same as threshold) or in (0, 1)");
     }
     ParseAsr(j, asr);
     ParseWake(j, wake);
@@ -445,6 +465,18 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
         GetOpt(*it, "save_aec_dump", debug.save_aec_dump);
         GetOpt(*it, "aec_dump_dir", debug.aec_dump_dir);
     }
+    if (auto it = j.find("bus"); it != j.end() && it->is_object()) {
+        GetOpt(*it, "enabled", bus.enabled);
+        GetOpt(*it, "socket", bus.socket);
+        GetOpt(*it, "socket_group", bus.socket_group);
+        GetOpt(*it, "external_brain", bus.external_brain);
+    }
+    if (!bus.socket_group.empty() && !bus.enabled) {
+        throw std::runtime_error("bus.socket_group needs bus.enabled");
+    }
+    if (bus.external_brain && !bus.enabled) {
+        throw std::runtime_error("bus.external_brain needs bus.enabled: without the bus nobody hears the user");
+    }
     GetOpt(j, "startup_greeting", startup_greeting);
     GetOpt(j, "log_dir", log_dir);
     GetOpt(j, "pid_file", pid_file);
@@ -457,6 +489,7 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     cfg.asr = asr;
     cfg.wake = wake;
     cfg.debug = debug;
+    cfg.bus = bus;
     cfg.doa = doa;
     cfg.startup_greeting = startup_greeting;
     cfg.log_dir = log_dir;
@@ -601,6 +634,7 @@ void ExpandPathFields(DaemonConfig& cfg) {
     cfg.debug.aec_dump_dir = ExpandUser(cfg.debug.aec_dump_dir);
     cfg.debug.save_asr_audio_file = ExpandUser(cfg.debug.save_asr_audio_file);
     cfg.debug.save_tts_audio_file = ExpandUser(cfg.debug.save_tts_audio_file);
+    cfg.bus.socket = ExpandUser(cfg.bus.socket);
     cfg.wake.device = ExpandUser(cfg.wake.device);
     cfg.wake.kws.model_dir = ExpandUser(cfg.wake.kws.model_dir);
     cfg.wake.ack_audio = ExpandUser(cfg.wake.ack_audio);
@@ -645,6 +679,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
     audio["capture_channels"] = cfg.audio.capture_channels;
     audio["playback_channels"] = cfg.audio.playback_channels;
     audio["speech_channel"] = cfg.audio.speech_channel;
+    audio["playback_peak_dbfs"] = cfg.audio.playback_peak_dbfs;
 
     json audio_frontend = {
         {"enabled", cfg.audio_frontend.enabled},
@@ -680,6 +715,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
     j["vad"] = {
         {"threshold", cfg.vad.threshold},
         {"silence_duration", cfg.vad.silence_duration},
+        {"wake_threshold", cfg.vad.wake_threshold},
     };
     j["asr"] = {
         {"engine", cfg.asr.engine},
@@ -698,6 +734,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
         {"threads", cfg.asr.threads},
         {"startup_timeout", cfg.asr.startup_timeout},
         {"extra_args", cfg.asr.extra_args},
+        {"require_cjk", cfg.asr.require_cjk},
     };
     json wake_phrases = json::array();
     for (const auto& phrase : cfg.wake.phrases) {
@@ -735,6 +772,12 @@ json VoiceChatJson(const DaemonConfig& cfg) {
         {"save_tts_audio_file", cfg.debug.save_tts_audio_file},
         {"save_aec_dump", cfg.debug.save_aec_dump},
         {"aec_dump_dir", cfg.debug.aec_dump_dir},
+    };
+    j["bus"] = {
+        {"enabled", cfg.bus.enabled},
+        {"socket", cfg.bus.socket},
+        {"socket_group", cfg.bus.socket_group},
+        {"external_brain", cfg.bus.external_brain},
     };
     j["startup_greeting"] = cfg.startup_greeting;
     j["log_dir"] = cfg.log_dir;

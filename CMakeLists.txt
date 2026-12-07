@@ -215,6 +215,7 @@ set(VOICE_AGENT_COMMON_SOURCES
     src/voice_pipeline.cpp
     src/text_buffer.cpp
     src/tool_speech.cpp
+    src/speech_split.cpp
     src/llm_health.cpp
 )
 
@@ -275,6 +276,7 @@ if(USE_AEC)
         examples/voice_chat_aec.cpp
         src/aec_duplex_processor.cpp
         src/echo_null_beamformer.cpp
+        src/voice_bus.cpp
         ${VOICE_AGENT_COMMON_SOURCES}
     )
 

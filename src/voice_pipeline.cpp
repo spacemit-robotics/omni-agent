@@ -4,6 +4,7 @@
  */
 
 #include "voice_pipeline.hpp"
+#include "speech_split.hpp"
 
 #include <chrono>
 #include <deque>
@@ -150,7 +151,49 @@ void resetInputState(VoicePipelineContext& ctx) {
     resetVadState(ctx);
 }
 
+// 等播放结束并清理收音状态，结束本轮（g_processing = false）。返回本轮是否被打断。
+bool finishTurn(VoicePipelineContext& ctx) {
+    while (ctx.is_playing() && g_running && !g_barge_in) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    bool interrupted = g_barge_in;
+    if (!interrupted) {
+        resetInputState(ctx);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        // A wake during the wait owns the audio that follows it: flushing now would
+        // drop the start of the user's command.
+        interrupted = g_barge_in;
+    }
+    if (!interrupted) {
+        if (ctx.flush_pending_capture) {
+            ctx.flush_pending_capture();
+        }
+        resetInputState(ctx);
+        std::cout << getTimestamp() << " [TTS] 播放完成，缓冲区已清理\n";
+    } else {
+        std::cout << getTimestamp() << " [TTS] Barge-in 打断，保留音频缓冲区\n";
+        g_barge_in = false;
+    }
+
+    g_processing = false;
+    std::cout << getTimestamp() << " [等待语音输入...]\n" << std::flush;
+    return interrupted;
+}
+
 }  // namespace
+
+const char* turnStatusName(TurnStatus status) {
+    switch (status) {
+    case TurnStatus::kCompleted:
+        return "completed";
+    case TurnStatus::kInterrupted:
+        return "interrupted";
+    case TurnStatus::kFailed:
+        return "failed";
+    }
+    return "failed";
+}
 
 void playStartupGreeting(VoicePipelineContext& ctx, const std::string& greeting) {
     if (greeting.empty() || !g_running) return;
@@ -194,8 +237,8 @@ void playStartupGreeting(VoicePipelineContext& ctx, const std::string& greeting)
     g_processing = false;
 }
 
-void processText(VoicePipelineContext& ctx, const std::string& text) {
-    if (text.empty()) return;
+TurnStatus processText(VoicePipelineContext& ctx, const std::string& text) {
+    if (text.empty()) return TurnStatus::kCompleted;
 
     g_processing = true;
     g_barge_in = false;
@@ -314,7 +357,7 @@ void processText(VoicePipelineContext& ctx, const std::string& text) {
                 recordUnfinishedRound("出错中断");
                 handleLlmError(result.error, sentence_count > 0 || tools_ran);
                 g_processing = false;
-                return;
+                return TurnStatus::kFailed;
             }
 
             if (result.HasToolCalls()) {
@@ -467,7 +510,7 @@ void processText(VoicePipelineContext& ctx, const std::string& text) {
             std::cerr << "\n" << getTimestamp() << " [LLM错误] " << result.error << std::endl;
             handleLlmError(result.error, sentence_count > 0);
             g_processing = false;
-            return;
+            return TurnStatus::kFailed;
         }
 
         std::cout << std::endl;
@@ -491,31 +534,38 @@ void processText(VoicePipelineContext& ctx, const std::string& text) {
             << "RTF=" << std::setprecision(3) << avg_rtf << ")\n";
     }
 
-    // Wait for playback to finish
-    while (ctx.is_playing() && g_running && !g_barge_in) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
+    return finishTurn(ctx) ? TurnStatus::kInterrupted : TurnStatus::kCompleted;
+}
 
-    // Clean up buffers
-    bool interrupted = g_barge_in;
-    if (!interrupted) {
-        resetInputState(ctx);
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        // A wake during the wait owns the audio that follows it: flushing now would
-        // drop the start of the user's command.
-        interrupted = g_barge_in;
-    }
-    if (!interrupted) {
-        if (ctx.flush_pending_capture) {
-            ctx.flush_pending_capture();
+TurnStatus speakText(VoicePipelineContext& ctx, const std::string& text) {
+    std::cout << "\n" << getTimestamp() << " [播报]: " << text << "\n";
+    // 按句合成：第一句合成完就开始播，后面的边播边合成（整段合成完再播，长句开口要多等几秒）。
+    const auto parts = omni_agent::splitSpeech(text);
+    int played = 0;
+    int failed = 0;
+    for (size_t i = 0; i < parts.size() && !g_barge_in && g_running; ++i) {
+        auto result = ctx.tts->Call(parts[i]);
+        if (g_barge_in || !g_running) break;
+        if (!result || !result->IsSuccess()) {
+            ++failed;
+            std::cerr << getTimestamp() << " [TTS] 播报第 " << i + 1 << "/" << parts.size()
+                << " 句合成失败: \"" << parts[i] << "\"\n";
+            continue;
         }
-        resetInputState(ctx);
-        std::cout << getTimestamp() << " [TTS] 播放完成，缓冲区已清理\n";
-    } else {
-        std::cout << getTimestamp() << " [TTS] Barge-in 打断，保留音频缓冲区\n";
-        g_barge_in = false;
+        std::cout << getTimestamp() << " [TTS] 播报 " << i + 1 << "/" << parts.size() << " "
+            << result->GetDurationMs() << "ms, RTF=" << std::fixed << std::setprecision(3) << result->GetRTF() << "\n";
+        auto audio_bytes = result->GetAudioData();
+        if (audio_bytes.empty()) {
+            ++failed;
+            continue;
+        }
+        if (ctx.save_tts_audio) {
+            ctx.save_tts_audio(audio_bytes);
+        }
+        ctx.enqueue_playback(pcm16BytesToFloat(audio_bytes), ctx.tts_sample_rate);
+        ++played;
     }
-
-    g_processing = false;
-    std::cout << getTimestamp() << " [等待语音输入...]\n" << std::flush;
+    if (finishTurn(ctx)) return TurnStatus::kInterrupted;
+    // 有一句没合成出来就算失败：订阅方据此知道这段话没说全
+    return played > 0 && failed == 0 ? TurnStatus::kCompleted : TurnStatus::kFailed;
 }
