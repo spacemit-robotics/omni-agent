@@ -734,7 +734,7 @@ void AecDuplexProcessor::processingLoop() {
         }
         if (const uint64_t xr = duplex_->GetXrunCount(); xr != xruns_seen) {
             if (xr < xruns_seen) xruns_seen = 0;   // reopened: the counter restarted
-            if (t_frame0 - xrun_logged_at >= std::chrono::seconds(1)) {
+            if (xr > xruns_seen && t_frame0 - xrun_logged_at >= std::chrono::seconds(1)) {
                 std::cout << "[AecDuplex] audio xrun +" << (xr - xruns_seen) << " (" << xr
                     << " since the stream opened)" << std::endl;
                 xruns_seen = xr;
