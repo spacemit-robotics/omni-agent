@@ -275,6 +275,7 @@ if(USE_AEC)
         examples/voice_chat_aec.cpp
         src/aec_duplex_processor.cpp
         src/echo_null_beamformer.cpp
+        src/voice_bus.cpp
         ${VOICE_AGENT_COMMON_SOURCES}
     )
 

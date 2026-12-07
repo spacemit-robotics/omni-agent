@@ -45,3 +45,11 @@ tests:
     workdir: sdk
     command: |
       bash application/native/omni_agent/tests/test_daemon_config.sh
+  - name: omni-agent-voice-bus
+    description: Verifies the local voice bus protocol, ordered fan-out, slow-client disconnect, and socket-path safety.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_voice_bus.sh

@@ -160,6 +160,16 @@ struct DebugCfg {
     std::string aec_dump_dir = "~/.cache/omni_agent/aec_dumps";
 };
 
+struct BusCfg {
+    // 是否开启本机语音总线（仅 voice_chat_aec 模式）。
+    bool enabled = false;
+    // socket 路径；空字符串表示 $XDG_RUNTIME_DIR/omni_agent/voice.sock（没有该变量时 ~/.cache/omni_agent/voice.sock）。
+    std::string socket;
+    // socket 的属组；非空时 socket 0660，同组的进程也能连（例如另一个用户跑的大脑）。
+    // 空 = 0600，只有同一用户能连。须同时 enabled，daemon 要在这个组里。
+    std::string socket_group;
+};
+
 struct LlmCfg {
     // 是否由 daemon 自动拉起 llama-server。
     bool auto_start_server = true;
@@ -292,6 +302,7 @@ struct DaemonConfig {
     AsrCfg asr;
     WakeCfg wake;
     DebugCfg debug;
+    BusCfg bus;
     // 子进程完全初始化后播放的开机问候；空字符串表示不播放。
     std::string startup_greeting = "你好，请问有什么可以帮到您？";
     LlmCfg llm;

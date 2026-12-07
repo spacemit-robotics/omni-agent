@@ -49,6 +49,7 @@
 #include "kws_wake_listener.hpp"
 #endif
 #include "voice_pipeline.hpp"
+#include "voice_bus.hpp"
 #ifdef USE_DOA
 #include "doa_runtime.hpp"
 #endif
@@ -130,6 +131,12 @@ struct Config {
 
     // MCP 配置
     std::string mcp_config_path = "";
+
+    // 语音总线：bus_socket 为空时用 DefaultVoiceBusPath()
+    bool bus_enabled = false;
+    std::string bus_socket;
+    // 非空时 socket 0660、属组为它，同组的进程（例如另一个用户跑的大脑）也能连
+    std::string bus_socket_group;
 
 #ifdef USE_DOA
     omni_agent::DoaRuntimeConfig doa;
@@ -275,6 +282,13 @@ Config parseArgs(int argc, char* argv[]) {
             }
         } else if (strcmp(argv[i], "--mcp-config") == 0 && i + 1 < argc) {
             cfg.mcp_config_path = argv[++i];
+        } else if (strcmp(argv[i], "--bus") == 0) {
+            cfg.bus_enabled = true;
+        } else if (strcmp(argv[i], "--bus-socket") == 0 && i + 1 < argc) {
+            cfg.bus_enabled = true;
+            cfg.bus_socket = argv[++i];
+        } else if (strcmp(argv[i], "--bus-socket-group") == 0 && i + 1 < argc) {
+            cfg.bus_socket_group = argv[++i];
         } else if (strcmp(argv[i], "--vad-threshold") == 0 && i + 1 < argc) {
             cfg.vad_threshold = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--silence-duration") == 0 && i + 1 < argc) {
@@ -435,6 +449,11 @@ Config parseArgs(int argc, char* argv[]) {
                 << "                            (全部采集通道/麦克风原始/扬声器参考/ASR 输入/KWS 输入/零陷输出，目录须已存在)\n"
                 << "\nMCP:\n"
                 << "  --mcp-config <path>       MCP配置文件 (启用工具调用)\n"
+                << "\n语音总线:\n"
+                << "  --bus                     开启本机语音总线, 路径 $XDG_RUNTIME_DIR/omni_agent/voice.sock\n"
+                << "                            (无 XDG_RUNTIME_DIR 时 ~/.cache/omni_agent/voice.sock)\n"
+                << "  --bus-socket <path>       指定总线 socket 路径 (同时开启总线)\n"
+                << "  --bus-socket-group <组>   socket 改为 0660、属组为该组, 同组进程也能连 (须开总线, 进程要在该组里)\n"
                 << "\n声纹识别 (Voiceprint):\n"
                 << "  -vp, --voiceprint         开启声纹识别\n"
                 << "  --vp-database <file>      声纹数据库文件 (开启VP时必填)\n"
@@ -489,6 +508,8 @@ struct RecognitionJob {
     uint64_t generation = 0;           // 段结束时的对话代数；唤醒打断后旧段作废
     bool contains_wake_event = false;
     int post_wake_speech_frames = 0;
+    // 段开头的单调时钟时刻（ns，和总线 stamp_ns 同一个时钟）：段结束时刻减去音频时长，含前置缓冲，略早于真正开口。
+    int64_t speech_start_ns = 0;
 };
 
 class RecognitionWorker {
@@ -837,6 +858,10 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    if (!cfg.bus_socket_group.empty() && !cfg.bus_enabled) {
+        std::cerr << "错误: --bus-socket-group 须同时开启语音总线 (--bus 或 --bus-socket)\n";
+        return 1;
+    }
     if (cfg.llm_url.empty()) {
         std::cerr << "错误: 必须通过 --llm-url 指定 LLM API 地址\n";
         return 1;
@@ -1080,6 +1105,10 @@ int main(int argc, char* argv[]) {
     // (~330 ms on the SPV device) and the ack tone echoes for its whole length. While
     // the guard is active VAD frames are dropped (not pre-buffered, not sent to ASR).
     std::atomic<long long> echo_guard_until_ms{0};
+    // 收音存活：处理线程每来一帧音频记一次时刻，主循环看多久没来。USB 声卡复位（error -71）后采集流
+    // 静默停住、进程和总线都还在（2026-10-21 实测），只有这样才看得出来；停了就在总线上报 hearing。
+    std::atomic<long long> last_audio_ms{0};
+    std::atomic<bool> hearing{true};
     // Set once TTS has finished loading; until then the pipeline must not handle
     // speech segments (the warm-up sweep plays while the models load).
     std::atomic<bool> pipeline_ready{false};
@@ -1100,6 +1129,10 @@ int main(int argc, char* argv[]) {
     std::atomic<uint64_t> active_wake_session_id{0};
     std::atomic<long long> active_wake_deadline_ms{0};
     std::atomic<uint64_t> dialogue_generation{0};
+    // 总线 cancel 只作废派发了、还没开轮的那一轮，不碰 dialogue_generation：那个是唤醒用的，
+    // 加一会连排队等识别的语音段一起丢掉（嘴契约：cancel 只停当前这一轮）。
+    std::atomic<uint64_t> turn_generation{0};
+    std::atomic<bool> chat_pending{false};  // 识别结果已派发给对话线程、还没开轮
     uint64_t utterance_wake_id = 0;
     std::atomic<uint64_t> pending_initial_wake_segment_id{0};
     bool utterance_contains_wake_event = false;
@@ -1173,6 +1206,114 @@ int main(int argc, char* argv[]) {
     pipeline_ctx.pre_tool_speech = mcp.config.pre_tool_speech;
 #endif
 
+    // -------------------------------------------------------------------------
+    // 语音总线 (--bus)：把唤醒/收音/识别/对话轮次推给本机订阅方，接收 say/cancel/wake/status。
+    // 事件只在处理线程、识别线程、对话线程和总线线程上发，不在声卡回调里发；Publish 只加锁排队。
+    // -------------------------------------------------------------------------
+    std::atomic<const char*> pending_wake_source{"hid"};
+    std::atomic<uint64_t> turn_id_counter{0};
+    std::atomic<uint64_t> current_turn_id{0};
+    std::atomic<bool> listening{false};
+    omni_agent::VoiceBus bus;
+
+    // HID/KWS 线程和总线线程都会调用：只动原子量，由处理线程的 consumeWakeRequest 接手。
+    auto requestWake = [&](const char* source) {
+        const uint64_t wake_id =
+            wake_id_counter.fetch_add(1, std::memory_order_acq_rel) + 1;
+        dialogue_generation.fetch_add(1, std::memory_order_acq_rel);
+        pending_wake_source.store(source, std::memory_order_release);
+        pending_wake_id.store(wake_id, std::memory_order_release);
+    };
+    auto beginTurn = [&](const char* kind, const std::string& text) {
+        const uint64_t turn_id = turn_id_counter.fetch_add(1, std::memory_order_acq_rel) + 1;
+        current_turn_id.store(turn_id, std::memory_order_release);
+        bus.Publish("turn.start", {{"turn_id", turn_id}, {"kind", kind}, {"text", text}});
+        return turn_id;
+    };
+    auto endTurn = [&](uint64_t turn_id, const char* kind, TurnStatus status) {
+        uint64_t expected = turn_id;
+        current_turn_id.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+        bus.Publish("turn.end", {{"turn_id", turn_id}, {"kind", kind}, {"status", turnStatusName(status)}});
+    };
+    bus.SetStateProvider([&]() {
+        const bool ready = pipeline_ready.load(std::memory_order_acquire);
+        const bool playing = aec_processor.isPlaying();
+        const char* state = !ready ? "loading"
+            : playing ? "speaking"
+            : g_processing ? "thinking"
+            : listening ? "listening" : "idle";
+        return nlohmann::json{
+            {"ready", ready},
+            {"state", state},
+            {"playing", playing},
+            {"turn_id", current_turn_id.load(std::memory_order_acquire)},
+            {"wake_id", active_wake_session_id.load(std::memory_order_acquire)},
+            {"hearing", hearing.load(std::memory_order_acquire)},
+        };
+    });
+    // 在总线线程上运行，不能阻塞：拿不到 g_process_thread_mutex 就回 busy。
+    bus.SetCommandHandler([&](const std::string& name, const nlohmann::json& args) {
+        if (name != "say" && name != "cancel" && name != "wake") {
+            return omni_agent::VoiceBusError("unsupported", "unknown command: " + name);
+        }
+        if (!pipeline_ready.load(std::memory_order_acquire) || !g_running) {
+            return omni_agent::VoiceBusError("not_ready", "pipeline is not ready");
+        }
+        omni_agent::VoiceBusReply reply;
+        if (name == "wake") {
+            requestWake("bus");
+        } else if (name == "cancel") {
+            // 只停当前这一轮。没有一轮在进行（只在放唤醒提示音、启动问候），或者这一轮已经被唤醒、
+            // 插话打断、正在收尾，就什么都不动：提示音照放，排队等识别的语音段照常。
+            const bool turn_live = current_turn_id.load(std::memory_order_acquire) != 0 ||
+                chat_pending.load(std::memory_order_acquire);
+            const bool cancelled = turn_live && !g_barge_in.load();
+            if (cancelled) {
+                turn_generation.fetch_add(1, std::memory_order_acq_rel);  // 派发了还没开轮的这一轮作废
+                g_barge_in = true;
+                aec_processor.clearPlayback();
+                std::cout << "\n" << getTimestamp() << " [Bus] cancel，停止当前这一轮\n" << std::flush;
+                bus.Publish("barge_in", {{"by", "bus"}, {"turn_id", current_turn_id.load()}});
+            } else {
+                std::cout << "\n" << getTimestamp() << " [Bus] cancel，没有在进行的一轮，不动\n" << std::flush;
+            }
+            reply.data = {{"cancelled", cancelled}};
+        } else {
+            const auto text = args.find("text");
+            if (text == args.end() || !text->is_string() || text->get<std::string>().empty() ||
+                    text->get<std::string>().size() > 4096) {
+                return omni_agent::VoiceBusError("bad_request", "args.text must be a string of 1-4096 bytes");
+            }
+            std::unique_lock<std::mutex> lock(g_process_thread_mutex, std::try_to_lock);
+            if (!lock.owns_lock() || g_processing || aec_processor.isPlaying()) {
+                return omni_agent::VoiceBusError("busy", "a turn or playback is in progress");
+            }
+            if (g_process_thread && g_process_thread->joinable()) {
+                g_process_thread->join();  // 上一轮已结束（g_processing 为 false），只是线程还没回收
+            }
+            g_barge_in = false;
+            g_processing = true;
+            const std::string say_text = text->get<std::string>();
+            const uint64_t turn_id = beginTurn("say", say_text);
+            g_process_thread = std::make_unique<std::thread>([&pipeline_ctx, &endTurn, turn_id, say_text]() {
+                endTurn(turn_id, "say", speakText(pipeline_ctx, say_text));
+            });
+            reply.data = {{"turn_id", turn_id}};
+        }
+        return reply;
+    });
+    if (cfg.bus_enabled) {
+        const std::string bus_path =
+            cfg.bus_socket.empty() ? omni_agent::DefaultVoiceBusPath() : cfg.bus_socket;
+        std::string bus_error;
+        bus.SetSocketGroup(cfg.bus_socket_group);
+        if (!bus.Start(bus_path, &bus_error)) {
+            std::cerr << getTimestamp() << " 错误: 无法启动语音总线: " << bus_error << "\n";
+            return 1;
+        }
+        std::cout << getTimestamp() << " 语音总线: " << bus_path << "\n";
+    }
+
     auto monotonicMs = []() -> long long {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1240,6 +1381,14 @@ int main(int argc, char* argv[]) {
         if (was_processing || was_playing) {
             aec_processor.clearPlayback();
         }
+        bus.Publish("wake", {
+            {"wake_id", wake_id},
+            {"source", pending_wake_source.load(std::memory_order_acquire)},
+            {"interrupted", was_processing || was_playing},
+        });
+        if (was_processing || was_playing) {
+            bus.Publish("barge_in", {{"by", "wake"}, {"turn_id", current_turn_id.load()}});
+        }
         long long guard_ms = 0;
         if (cfg.wake_interrupt_mode) {
             playWakeAck();
@@ -1275,6 +1424,7 @@ int main(int argc, char* argv[]) {
                     pre_buffer.clear();
                 }
                 is_speaking = false;
+                listening = false;
                 silence_frames_count = 0;
                 vad_segment_max_prob = 0.0f;
                 barge_in_recording = false;
@@ -1354,6 +1504,7 @@ int main(int argc, char* argv[]) {
                 << job.generation << "（未识别）\n" << std::flush;
             return;
         }
+        std::string speaker_name;  // 声纹识别出的说话人；没开声纹或没识别出时为空
 #ifdef USE_VP
         std::string speaker_tag;
         bool vp_passed = true;
@@ -1373,6 +1524,7 @@ int main(int argc, char* argv[]) {
                         << ", threshold: " << formatVpScore(vp_engine->GetThreshold())
                         << ")" << vp_len << std::endl;
                     if (vp_res->IsVerified()) {
+                        speaker_name = cfg.vp_verify;
                         speaker_tag = "[" + cfg.vp_verify + "] ";
                     } else {
                         vp_passed = false;
@@ -1389,6 +1541,7 @@ int main(int argc, char* argv[]) {
                             << " (score: " << formatVpScore(vp_res->GetScore())
                             << ", threshold: " << formatVpScore(vp_engine->GetThreshold())
                             << ")" << vp_len << std::endl;
+                        speaker_name = vp_res->GetName();
                         speaker_tag = "[" + vp_res->GetName() + "] ";
                     } else {
                         vp_passed = false;
@@ -1464,14 +1617,22 @@ int main(int argc, char* argv[]) {
             std::cout << getTimestamp()
                 << " [Wake] 丢弃过期ASR结果 generation="
                 << job.generation << "\n";
+            const std::string stale_text = result && !result->IsEmpty() ? result->GetText() : "";
+            bus.Publish("asr.final", {
+                {"wake_id", job.wake_id}, {"text", stale_text}, {"raw_text", stale_text},
+                {"speaker", speaker_name}, {"dropped", "stale"}, {"speech_start_ns", job.speech_start_ns},
+            });
         } else if (result && !result->IsEmpty()) {
             std::string text = result->GetText();
+            const std::string raw_text = text;
+            const char* drop_reason = nullptr;
             std::cout << getTimestamp() << " [ASR] 识别完成: \""
                 << text << "\"" << std::endl;
             bool drop_wake_text = text.empty();
             if (text.empty()) {
                 std::cout << getTimestamp()
                     << " [ASR] 规范化后为空，不送入LLM\n";
+                drop_reason = "empty";
             }
             if (!drop_wake_text && cfg.wake_enabled &&
                     cfg.wake_strip_asr) {
@@ -1484,6 +1645,7 @@ int main(int argc, char* argv[]) {
                         << "\" matched=\"" << filtered.matched_phrase
                         << "\"\n";
                     drop_wake_text = true;
+                    drop_reason = "wake_only";
                 } else if (filtered.changed) {
                     std::cout << getTimestamp()
                         << " [Wake] wake_id=" << job.wake_id
@@ -1501,12 +1663,19 @@ int main(int argc, char* argv[]) {
                         << " 首段ASR未命中词表，且唤醒后无连续近端语音，"
                         << "按纯唤醒误转写丢弃: \"" << text << "\"\n";
                     drop_wake_text = true;
+                    drop_reason = "unmatched";
                 } else if (job.wake_id != 0) {
                     std::cout << getTimestamp() << " [Wake] wake_id="
                         << job.wake_id
                         << " ASR未包含唤醒词，按命令原样通过\n";
                 }
             }
+            nlohmann::json asr_event = {
+                {"wake_id", job.wake_id}, {"text", drop_wake_text ? "" : text}, {"raw_text", raw_text},
+                {"speaker", speaker_name}, {"speech_start_ns", job.speech_start_ns},
+            };
+            if (drop_reason) asr_event["dropped"] = drop_reason;
+            bus.Publish("asr.final", std::move(asr_event));
             if (!drop_wake_text) {
                 closeWakeSession(job.wake_id);
                 std::lock_guard<std::mutex> lock2(g_process_thread_mutex);
@@ -1518,8 +1687,28 @@ int main(int argc, char* argv[]) {
 #else
                 const std::string& final_text = text;
 #endif
-                g_process_thread = std::make_unique<std::thread>([&pipeline_ctx, final_text]() {
-                    processText(pipeline_ctx, final_text);
+                // 先占住 g_processing：总线的 say 看到忙就不会来 join 这一轮。
+                g_processing = true;
+                chat_pending = true;
+                const uint64_t generation = job.generation;
+                const uint64_t turn_gen = turn_generation.load(std::memory_order_acquire);
+                g_process_thread = std::make_unique<std::thread>(
+                        [&pipeline_ctx, &dialogue_generation, &turn_generation, &chat_pending, &beginTurn,
+                            &endTurn, final_text, generation, turn_gen]() {
+                    // 派发后、开轮前来的唤醒或总线 cancel：这一轮直接作废，不然 processText
+                    // 开头清掉 g_barge_in 会把那次打断吞掉。
+                    if (generation != dialogue_generation.load(std::memory_order_acquire) ||
+                            turn_gen != turn_generation.load(std::memory_order_acquire)) {
+                        std::cout << getTimestamp() << " [Wake] 开轮前已被打断，丢弃: \""
+                            << final_text << "\"\n" << std::flush;
+                        g_barge_in = false;  // 那次打断针对的就是这一轮
+                        chat_pending = false;
+                        g_processing = false;
+                        return;
+                    }
+                    const uint64_t turn_id = beginTurn("chat", final_text);
+                    chat_pending = false;  // 开轮之后由 current_turn_id 表示在进行
+                    endTurn(turn_id, "chat", processText(pipeline_ctx, final_text));
                 });
             } else {
                 if (job.wake_id != 0 &&
@@ -1537,6 +1726,10 @@ int main(int argc, char* argv[]) {
         } else {
             std::cout << getTimestamp()
                 << " [ASR] 识别完成: (无结果)" << std::endl;
+            bus.Publish("asr.final", {
+                {"wake_id", job.wake_id}, {"text", ""}, {"raw_text", ""},
+                {"speaker", speaker_name}, {"dropped", "empty"}, {"speech_start_ns", job.speech_start_ns},
+            });
             if (job.wake_id != 0 &&
                     active_wake_session_id.load() == job.wake_id) {
                 active_wake_deadline_ms.store(
@@ -1562,6 +1755,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
     aec_processor.setAudioCallback([&](const float* data, size_t frames, int /*sample_rate*/) {
+        last_audio_ms.store(monotonicMs(), std::memory_order_relaxed);
         if (!g_running) return;
 
         auto samples_16k = resampleToVad(data, frames, cfg.sample_rate);
@@ -1664,6 +1858,9 @@ int main(int argc, char* argv[]) {
 
                         post_barge_in_cooldown = COOLDOWN_FRAMES;
 
+                        bus.Publish("barge_in", {{"by", "voice"}, {"turn_id", current_turn_id.load()}});
+                        bus.Publish("listening.start", {{"wake_id", 0}});
+                        listening = true;
                         std::lock_guard<std::mutex> lock(buffer_mutex);
                         is_speaking = true;
                         vad_segment_max_prob = vad_prob;
@@ -1709,6 +1906,8 @@ int main(int argc, char* argv[]) {
                         pending_initial_wake_segment_id.store(
                             0, std::memory_order_release);
                     }
+                    listening = true;
+                    bus.Publish("listening.start", {{"wake_id", utterance_wake_id}});
 
                     std::cout << "\n";
                 }
@@ -1730,6 +1929,12 @@ int main(int argc, char* argv[]) {
                 if (silence_frames_count >= silence_frames_threshold) {
                     is_speaking = false;
                     barge_in_recording = false;
+                    listening = false;
+                    nlohmann::json listening_end = {
+                        {"wake_id", utterance_wake_id},
+                        {"duration_ms", audio_buffer.size() / 16},  // 16 kHz
+                        {"enqueued", audio_buffer.size() > 8000},
+                    };
                     std::cout << "\r" << getTimestamp()
                         << " [VAD] 停止说话，触发识别";
                     std::cout << " max_prob=" << formatFloat(vad_segment_max_prob, 2)
@@ -1737,6 +1942,7 @@ int main(int argc, char* argv[]) {
 #ifdef USE_DOA
                     SpacemitAudio::MultiSoundLocatorResult doa_result;
                     if (doa_runtime.GetLatestValid(&doa_result)) {
+                        listening_end["doa_deg"] = doa_result.azimuth_deg;
                         std::cout << " DOA=" << std::fixed << std::setprecision(1)
                             << doa_result.azimuth_deg << "deg";
                     } else if (doa_runtime.enabled()) {
@@ -1744,6 +1950,7 @@ int main(int argc, char* argv[]) {
                     }
 #endif
                     std::cout << std::endl;
+                    bus.Publish("listening.end", std::move(listening_end));
 
                     if (audio_buffer.size() > 8000) {
                         RecognitionJob job;
@@ -1752,6 +1959,9 @@ int main(int argc, char* argv[]) {
                         job.generation = dialogue_generation.load(std::memory_order_acquire);
                         job.contains_wake_event = utterance_contains_wake_event;
                         job.post_wake_speech_frames = post_wake_speech_frames;
+                        job.speech_start_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch()).count()
+                            - static_cast<int64_t>(job.audio.size()) * 1000000000LL / 16000;
                         recognizer.Submit(std::move(job));
                     }
 
@@ -1881,15 +2091,9 @@ int main(int argc, char* argv[]) {
     std::cout << getTimestamp() << " [AEC] TTS 就绪，预热结束\n";
     // The wake listener starts only once the pipeline is ready (same timing as the stock
     // SDK, where the audio stream opened last): wake events during model loading are ignored.
-    auto requestWake = [&]() {
-        const uint64_t wake_id =
-            wake_id_counter.fetch_add(1, std::memory_order_acq_rel) + 1;
-        dialogue_generation.fetch_add(1, std::memory_order_acq_rel);
-        pending_wake_id.store(wake_id, std::memory_order_release);
-    };
     if (cfg.wake_enabled && !use_kws_wake) {
         std::string wake_error;
-        if (!wake_listener.Start(cfg.wake_device, requestWake, &wake_error)) {
+        if (!wake_listener.Start(cfg.wake_device, [&]() { requestWake("hid"); }, &wake_error)) {
             std::cerr << getTimestamp() << " 错误: 无法启动 HID 唤醒: "
                 << wake_error << "\n";
             aec_processor.stop();
@@ -1909,7 +2113,7 @@ int main(int argc, char* argv[]) {
                 [&](const std::string& keyword, float score) {
                     std::cout << "\n" << getTimestamp() << " [KWS] " << keyword
                         << " score=" << formatFloat(score, 3) << "\n" << std::flush;
-                    requestWake();
+                    requestWake("kws");
                 }, &wake_error)) {
             std::cerr << getTimestamp() << " 错误: 无法启动 KWS 唤醒: "
                 << wake_error << "\n";
@@ -1921,11 +2125,30 @@ int main(int argc, char* argv[]) {
 #endif
     playStartupGreeting(pipeline_ctx, cfg.startup_greeting);
     std::cout << getTimestamp() << " [等待语音输入...]\n" << std::flush;
+    bus.Publish("ready");
 
+    // 10 ms 一帧，处理队列平时只积几帧；1 s 没有一帧就是采集停了，不是一时卡顿。
+    constexpr long long kAudioStallMs = 1000;
     while (g_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const long long silent_ms = monotonicMs() - last_audio_ms.load(std::memory_order_relaxed);
+        const bool now_hearing = silent_ms < kAudioStallMs;
+        if (now_hearing == hearing.load(std::memory_order_acquire)) {
+            continue;
+        }
+        hearing.store(now_hearing, std::memory_order_release);
+        if (now_hearing) {
+            std::cout << "\n" << getTimestamp() << " [Audio] 收音恢复\n" << std::flush;
+            bus.Publish("hearing", {{"ok", true}});
+        } else {
+            std::cout << "\n" << getTimestamp() << " [Audio] 收音停了：" << silent_ms
+                << " ms 没有音频帧，听不到唤醒\n" << std::flush;
+            bus.Publish("hearing", {{"ok", false}, {"reason", "no_audio"}, {"silent_ms", silent_ms}});
+        }
     }
 
+    bus.Publish("shutdown");
+    bus.Stop();
     stopWakeListeners();
     recognizer.Stop();
     {

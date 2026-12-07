@@ -125,6 +125,11 @@ const char* kVoiceChatConfigTemplate = R"({
         "save_aec_dump": false,
         "aec_dump_dir":  "~/.cache/omni_agent/aec_dumps"
     },
+    "bus": {
+        "enabled": false,
+        "socket":  "",
+        "socket_group": ""
+    },
     "startup_greeting": "你好，请问有什么可以帮到您？",
     "log_dir":  "~/.cache/omni_agent/logs",
     "pid_file": "~/.cache/omni_agent/voice_chat_daemon.pid"
@@ -419,6 +424,7 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     AsrCfg asr = cfg.asr;
     WakeCfg wake = cfg.wake;
     DebugCfg debug = cfg.debug;
+    BusCfg bus = cfg.bus;
     DoaCfg doa = cfg.doa;
     std::string startup_greeting = cfg.startup_greeting;
     std::string log_dir = cfg.log_dir;
@@ -445,6 +451,14 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
         GetOpt(*it, "save_aec_dump", debug.save_aec_dump);
         GetOpt(*it, "aec_dump_dir", debug.aec_dump_dir);
     }
+    if (auto it = j.find("bus"); it != j.end() && it->is_object()) {
+        GetOpt(*it, "enabled", bus.enabled);
+        GetOpt(*it, "socket", bus.socket);
+        GetOpt(*it, "socket_group", bus.socket_group);
+    }
+    if (!bus.socket_group.empty() && !bus.enabled) {
+        throw std::runtime_error("bus.socket_group needs bus.enabled");
+    }
     GetOpt(j, "startup_greeting", startup_greeting);
     GetOpt(j, "log_dir", log_dir);
     GetOpt(j, "pid_file", pid_file);
@@ -457,6 +471,7 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     cfg.asr = asr;
     cfg.wake = wake;
     cfg.debug = debug;
+    cfg.bus = bus;
     cfg.doa = doa;
     cfg.startup_greeting = startup_greeting;
     cfg.log_dir = log_dir;
@@ -601,6 +616,7 @@ void ExpandPathFields(DaemonConfig& cfg) {
     cfg.debug.aec_dump_dir = ExpandUser(cfg.debug.aec_dump_dir);
     cfg.debug.save_asr_audio_file = ExpandUser(cfg.debug.save_asr_audio_file);
     cfg.debug.save_tts_audio_file = ExpandUser(cfg.debug.save_tts_audio_file);
+    cfg.bus.socket = ExpandUser(cfg.bus.socket);
     cfg.wake.device = ExpandUser(cfg.wake.device);
     cfg.wake.kws.model_dir = ExpandUser(cfg.wake.kws.model_dir);
     cfg.wake.ack_audio = ExpandUser(cfg.wake.ack_audio);
@@ -735,6 +751,11 @@ json VoiceChatJson(const DaemonConfig& cfg) {
         {"save_tts_audio_file", cfg.debug.save_tts_audio_file},
         {"save_aec_dump", cfg.debug.save_aec_dump},
         {"aec_dump_dir", cfg.debug.aec_dump_dir},
+    };
+    j["bus"] = {
+        {"enabled", cfg.bus.enabled},
+        {"socket", cfg.bus.socket},
+        {"socket_group", cfg.bus.socket_group},
     };
     j["startup_greeting"] = cfg.startup_greeting;
     j["log_dir"] = cfg.log_dir;

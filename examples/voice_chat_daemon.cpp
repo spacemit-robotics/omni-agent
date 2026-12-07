@@ -1343,6 +1343,9 @@ int CmdStart(int argc, char** argv) {
     if (cfg.mode == "voice_chat" && cfg.aec_status.loaded) {
         std::cerr << "[info] aec.json ignored in voice_chat mode\n";
     }
+    if (cfg.mode == "voice_chat" && cfg.bus.enabled) {
+        std::cerr << "[info] bus.enabled ignored in voice_chat mode (语音总线仅 voice_chat_aec 支持)\n";
+    }
     if (cfg.mode == "voice_chat" && cfg.wake.enabled && cfg.wake.source == "kws") {
         std::cerr << "错误: wake.source=kws 需要 AEC 模式 (mode voice_chat_aec 或 --aec)；"
             << "voice_chat 模式请改用 wake.source=hid\n";
@@ -1773,6 +1776,16 @@ int CmdStart(int argc, char** argv) {
         vc_args.push_back(cfg.startup_greeting);
     }
     if (cfg.mode == "voice_chat_aec") {
+        if (cfg.bus.enabled && cfg.bus.socket.empty()) {
+            vc_args.push_back("--bus");
+        } else if (cfg.bus.enabled) {
+            vc_args.push_back("--bus-socket");
+            vc_args.push_back(cfg.bus.socket);
+        }
+        if (cfg.bus.enabled && !cfg.bus.socket_group.empty()) {
+            vc_args.push_back("--bus-socket-group");
+            vc_args.push_back(cfg.bus.socket_group);
+        }
         vc_args.push_back("--sample-rate");
         vc_args.push_back(std::to_string(aec_sample_rate));
         vc_args.push_back("--capture-channels");

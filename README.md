@@ -55,7 +55,7 @@ voice_chat_daemon config-show
 
 | 文件 | 职责 |
 | --- | --- |
-| `voice_chat.json` | 运行模式、音频设备、TTS、VAD、唤醒、启动问候、调试录音/TTS 音频、daemon 日志和 PID 路径 |
+| `voice_chat.json` | 运行模式、音频设备、TTS、VAD、唤醒、启动问候、调试录音/TTS 音频、语音总线、daemon 日志和 PID 路径 |
 | `llm.json` | 本地 llama-server 或云端 OpenAI-compatible LLM、模型名、密钥、`max_tokens`、`reasoning_budget`、`system_prompt` |
 | `voiceprint.json` | 声纹验证开关、数据库、阈值、verify 目标 |
 | `mcp.json` | MCP client 开关、registry 和 servers；servers schema 复用 `components/agent_tools/mcp/examples/configs/` |
@@ -341,6 +341,78 @@ AEC3 改用第 1 路乘 `reference_gain_db`（该固件的回采比麦克风低�
 硬件回采下 26 次提示音（两段现场录音）的 AEC 残留都没有触发 VAD（最高 0.51，阈值 0.8），在底噪附近；
 40% 音量实测，大音量需要复测。`on` / `off` 可强制。
 
+### 语音总线
+
+`voice_chat_aec` 可以开一个本机语音总线，让大脑、动作适配器等本机进程订阅语音事件、让机器人说话，不需要改 omni_agent。
+在 `voice_chat.json` 里打开（仅 `voice_chat_aec` 模式）：
+
+```json
+"bus": { "enabled": true, "socket": "" }
+```
+
+`socket` 为空时路径是 `$XDG_RUNTIME_DIR/omni_agent/voice.sock`，没有该变量时 `~/.cache/omni_agent/voice.sock`；
+socket 权限 0600，只有同一用户的进程能连。直接运行时用 `--bus` 或 `--bus-socket <path>`。
+
+订阅方跑在另一个用户下时（例如大脑用专用的服务用户），按组授权：
+
+```json
+"bus": { "enabled": true, "socket": "/run/omni_agent/voice.sock", "socket_group": "robot-agent" }
+```
+
+- socket 改为 0660、属组为 `socket_group`，订阅方的用户加进这个组就能连。直接运行时用 `--bus-socket-group <组>`。
+- omni_agent 自己要在这个组里（root 不用），否则改不了属组，启动失败；组不存在也启动失败，不会退回 0600。
+- 父目录：本次新建的按 0750、属组同；已存在的不改，要让这个组能进入。默认路径在 `$XDG_RUNTIME_DIR` 下，那个目录只有本用户能进，
+  所以按组授权时 `socket` 要指到组能进的目录（例如上面的 `/run/omni_agent/`）。
+路径上已有别的实例在服务时启动失败；进程崩溃留下的死 socket 会被自动替换。
+
+自带 LLM 照常回答；订阅方旁听语音事件，也可以发 `say` 插话。
+
+协议是 Unix 域流套接字上每行一个 JSON（UTF-8，`\n` 结尾），版本 `v: 1`：
+
+```text
+→ {"v":1,"type":"hello","seq":41,"stamp_ns":…,"clock_domain":"monotonic","data":{"protocol":1,"state":{…}}}
+→ {"v":1,"type":"event","name":"wake","seq":42,"stamp_ns":…,"clock_domain":"monotonic","data":{…}}
+← {"v":1,"type":"cmd","id":"c-1","name":"say","args":{"text":"你好"}}
+→ {"v":1,"type":"reply","id":"c-1","ok":true,"code":"ok","message":"","data":{"turn_id":7}}
+```
+
+- 连上先收到 `hello`：`seq` 是此前最后一个事件的序号，`state` 同 `status` 指令。之后的事件按 `seq` 连续递增、不缺号。
+- 某个连接积压超过 1 MB（不读）就会被断开，最后一行可能不完整，丢弃即可；重连后从 `hello` 的状态重新开始。最多 8 个连接。
+- 指令引起的事件（如 `say` 的 `turn.start`）可能先于它的回复到达，用 `turn_id` 对应。
+- `stamp_ns` 是 CLOCK_MONOTONIC 纳秒。未知字段请忽略。
+
+事件：
+
+| name | data | 时机 |
+| --- | --- | --- |
+| `ready` / `shutdown` | `{}` | 模型加载完、启动问候播完 / 退出前 |
+| `hearing` | `ok`；停了时还有 `reason`（`no_audio`）、`silent_ms` | 超过 1 s 没有一帧处理过的音频（USB 声卡复位后采集流会静默停住，进程和总线都还在）/ 又有了。停了就听不到唤醒，大脑应当禁止运动；不会自己重开声卡，要重启 omni_agent |
+| `wake` | `wake_id`、`source`（`kws`/`hid`/`bus`）、`interrupted` | 唤醒被处理线程接手时 |
+| `barge_in` | `by`（`wake`/`voice`/`bus`）、`turn_id` | 正在思考或播放时被打断 |
+| `listening.start` | `wake_id`（0 = 不属于唤醒会话） | VAD 开始一段语音 |
+| `listening.end` | `wake_id`、`duration_ms`、`enqueued`（是否送识别）、`doa_deg`（开 DOA 且有效时） | VAD 判定说完 |
+| `asr.final` | `text`（清掉唤醒词后的文本）、`raw_text`、`wake_id`、`speaker`（声纹，空 = 未识别/未开）、`speech_start_ns`（这段话开头的时刻，同 `stamp_ns` 的时钟；含前置缓冲，略早于开口）、`dropped`（`stale`/`empty`/`wake_only`/`unmatched`，没有该字段表示已送 LLM） | 每段识别结束；声纹拒识的段不识别，没有该事件 |
+| `turn.start` / `turn.end` | `turn_id`、`kind`（`chat` = LLM 回复，`say` = 总线播报）、`text` / `status`（`completed`/`interrupted`/`failed`） | 一轮开始 / 播完或被打断或出错 |
+
+指令（`status` 随时可用；其余在模型加载完之前回 `not_ready`，启动问候播放期间 `say` 回 `busy`）：
+
+| name | args | 回复 data | 说明 |
+| --- | --- | --- | --- |
+| `status` | — | `ready`、`state`（`loading`/`idle`/`listening`/`thinking`/`speaking`）、`playing`、`turn_id`、`wake_id`、`hearing`（同 `hearing` 事件的 `ok`） | |
+| `say` | `text`（1–4096 字节） | `turn_id` | 不经 LLM 直接播报；正在思考或播放时回 `busy`，要插话先发 `cancel` 再等 `turn.end` |
+| `cancel` | — | `cancelled` | 只停当前这一轮（`say` 的播报，或自带 LLM 的一轮回复，包括已派发、还没开轮的），这一轮以 `turn.end` `interrupted` 结束。没有一轮在进行时（例如只在放唤醒提示音）回 `cancelled=false`，什么都不动：提示音照放，识别照常。这一轮已被唤醒或插话打断、正在收尾时同样不动 |
+| `wake` | — | — | 等同听到唤醒词（播提示音、打断、开命令窗口） |
+
+错误码：`bad_request`、`busy`、`not_ready`、`unsupported`、`internal`。调试可以直接用 socat：
+
+```bash
+socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/omni_agent/voice.sock
+{"v":1,"type":"cmd","id":1,"name":"say","args":{"text":"你好"}}
+```
+
+总线只传语音事件，不承担运动控制和急停：语音“停”在思考或播放中要先说唤醒词才听得到（唤醒开启时语音打断关闭），
+动作的停止要由订阅方直连本体的停止接口，手机/遥控的停止始终是主停止通道。
+
 ## 构建
 
 ```bash
@@ -389,7 +461,7 @@ voice_chat -l
 voice_chat_aec --llm-url http://127.0.0.1:9191/v1 --sample-rate 48000
 ```
 
-常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
+常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；语音总线用 `--bus` / `--bus-socket` / `--bus-socket-group`；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
 
 以下环境变量只用于现场调参和排查，默认值即推荐值，生产配置不需要设置：
 

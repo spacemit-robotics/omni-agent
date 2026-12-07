@@ -208,6 +208,33 @@ int main(int argc, char** argv) {
     require(config.voice_chat_status.error.empty(), "AEC dump config must parse");
     require(config.debug.save_aec_dump, "debug.save_aec_dump must parse");
     require(config.debug.aec_dump_dir == "/data/aec_dumps", "debug.aec_dump_dir must parse");
+    require(!config.bus.enabled && config.bus.socket.empty(), "voice bus must default to off");
+
+    writeVoiceConfig(config_dir, R"({
+        "bus": {"enabled": true, "socket": "~/omni/voice.sock"}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "bus config must parse");
+    require(config.bus.enabled, "bus.enabled must parse");
+    require(config.bus.socket == omni_agent::ExpandUser("~/omni/voice.sock") &&
+        config.bus.socket.front() == '/', "bus.socket must parse and expand ~");
+    require(config.bus.socket_group.empty(), "socket group must default to empty (0600)");
+
+    writeVoiceConfig(config_dir, R"({
+        "bus": {"enabled": true, "socket": "/run/omni_agent/voice.sock", "socket_group": "robot-agent"}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "bus.socket_group must parse");
+    require(config.bus.socket_group == "robot-agent", "bus.socket_group value");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["socket_group"] ==
+        "robot-agent", "bus.socket_group must show in config-show");
+
+    for (const char* bad : {
+            R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})"}) {
+        writeVoiceConfig(config_dir, bad);
+        config = omni_agent::LoadConfig(config_dir);
+        require(!config.voice_chat_status.error.empty(), std::string("must be rejected: ") + bad);
+    }
 
     writeVoiceConfig(config_dir, R"({
         "wake": {
