@@ -308,6 +308,24 @@ private:
     std::atomic<uint64_t> stat_queue_hwm_{0};
     // Max queued frames before the RT callback drops (env AEC_QUEUE_MAX, default 100).
     size_t queue_max_ = 100;
+    // After an ALSA overrun the SPV capture stream can come back one byte off and stay that way
+    // until it is closed: every channel turns into full-scale noise (go2edu 2026-11-09, three
+    // times with cores 0-7 saturated; stalling arecord for 0.3 s reproduces it). processingLoop()
+    // watches for it (byte_slip_detector.hpp) and reopens the stream. Env AEC_BYTE_SLIP_CHECK=0
+    // turns the check off.
+    bool slip_check_ = true;
+    std::mutex duplex_mutex_;   // duplex_ Stop/Close/Start: control thread vs processing thread
+    std::atomic<uint64_t> stat_capture_reopens_{0};
+    bool reopenCapture();
+    // Test only, env AEC_TEST_BYTE_SLIP_S: that many seconds after start, shift the raw capture
+    // handed to the processing thread by one byte, until the stream is reopened. Only raw_input
+    // (echo null, dumps, the check) sees it; exercises detection and reopening on a board.
+    double test_slip_after_s_ = 0.0;
+    // Env AEC_CAPTURE_RT_PRIO (1-98, 0 = off): SCHED_FIFO priority for the PortAudio callback
+    // thread, so a busy CPU cannot starve it into an overrun. Keep it below the robot's
+    // motor-control threads (go2_node runs SCHED_RR 10).
+    int capture_rt_prio_ = 0;
+    std::atomic<int> capture_rt_result_{-1};   // set once per callback thread: 0 or errno; logged by processingLoop()
     // Env AEC_DYNAMIC_DELAY=1: derive the reference delay per callback from PortAudio
     // timing (DAC time - ADC time) instead of the fixed estimated_delay_ms.
     // AEC_DYNAMIC_MARGIN_MS (default -20) keeps the reference ahead of the echo.
