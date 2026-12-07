@@ -66,6 +66,8 @@ struct Config {
     int input_device = -1;
     int output_device = -1;
     float vad_threshold = 0.8f;
+    float wake_vad_threshold = 0.0f;       // 唤醒会话内的 VAD 阈值；0 = 同 vad_threshold
+    bool asr_require_cjk = false;          // 识别结果不含汉字按误识别丢弃
     float silence_duration = 0.5f;
     std::string asr_engine = "qwen3-asr";
     std::string asr_endpoint = "http://127.0.0.1:8063/v1/chat/completions";
@@ -295,6 +297,10 @@ Config parseArgs(int argc, char* argv[]) {
             cfg.external_brain = true;
         } else if (strcmp(argv[i], "--vad-threshold") == 0 && i + 1 < argc) {
             cfg.vad_threshold = std::stof(argv[++i]);
+        } else if (strcmp(argv[i], "--wake-vad-threshold") == 0 && i + 1 < argc) {
+            cfg.wake_vad_threshold = std::stof(argv[++i]);
+        } else if (strcmp(argv[i], "--asr-require-cjk") == 0) {
+            cfg.asr_require_cjk = true;
         } else if (strcmp(argv[i], "--silence-duration") == 0 && i + 1 < argc) {
             cfg.silence_duration = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--wake-enabled") == 0 || strcmp(argv[i], "--wake") == 0) {
@@ -388,6 +394,7 @@ Config parseArgs(int argc, char* argv[]) {
                 << "  --system-prompt <text>    系统提示词\n"
                 << "\nVAD:\n"
                 << "  --vad-threshold <0-1>     VAD触发阈值 (默认: 0.8)\n"
+                << "  --wake-vad-threshold <0-1> 唤醒会话内的VAD阈值, 远处说话时可放低 (默认: 同 --vad-threshold)\n"
                 << "  --silence-duration <sec>  静音结束判定时长 (默认: 0.5)\n"
                 << "\nASR:\n"
                 << "  --asr-engine <name>       ASR后端: sensevoice | qwen3-asr | zipformer (默认: qwen3-asr)\n"
@@ -395,6 +402,7 @@ Config parseArgs(int argc, char* argv[]) {
                 << "  --asr-model <name>        qwen3-asr model tag (默认: qwen3-asr)\n"
                 << "  --asr-timeout <sec>       qwen3-asr HTTP超时 (默认: 60)\n"
                 << "  --asr-provider <name>     sensevoice/zipformer 推理: cpu | spacemit (默认: 引擎预设)\n"
+                << "  --asr-require-cjk         识别结果不含汉字时按误识别丢弃 (纯中文部署)\n"
                 << "\n唤醒:\n"
                 << "  --wake-enabled, --wake    开启唤醒打断\n"
                 << "  --no-wake                 关闭唤醒打断\n"
@@ -875,6 +883,10 @@ int main(int argc, char* argv[]) {
         std::cerr << "错误: 必须通过 --llm-url 指定 LLM API 地址\n";
         return 1;
     }
+    if (cfg.wake_vad_threshold != 0.0f && !(cfg.wake_vad_threshold > 0.0f && cfg.wake_vad_threshold < 1.0f)) {
+        std::cerr << "错误: --wake-vad-threshold 须在 (0, 1) 之间\n";
+        return 1;
+    }
 
 #ifdef USE_VP
     if (cfg.vp_enabled && cfg.vp_database.empty()) {
@@ -939,6 +951,12 @@ int main(int argc, char* argv[]) {
         << (cfg.ns_enabled ? kNsNames[std::clamp(cfg.ns_level, 0, 3)] : "OFF") << "\n";
     std::cout << getTimestamp() << " AGC: " << (cfg.agc_enabled ? "ON" : "OFF")
         << " 固定增益: " << cfg.fixed_gain_db << " dB\n";
+    if (cfg.wake_vad_threshold > 0.0f) {
+        std::cout << getTimestamp() << " 唤醒会话内 VAD 阈值: " << cfg.wake_vad_threshold << "\n";
+    }
+    if (cfg.asr_require_cjk) {
+        std::cout << getTimestamp() << " ASR: 不含汉字的结果丢弃\n";
+    }
     std::cout << getTimestamp() << " 采样率: " << cfg.sample_rate << " Hz (AEC) -> 16000 Hz (VAD/ASR)\n";
     std::cout << getTimestamp() << " 声道: capture=" << cfg.capture_channels
         << "ch playback=" << cfg.playback_channels
@@ -1688,6 +1706,12 @@ int main(int argc, char* argv[]) {
                         << " ASR未包含唤醒词，按命令原样通过\n";
                 }
             }
+            if (!drop_wake_text && cfg.asr_require_cjk && !omni_agent::containsCjk(text)) {
+                // Qwen3-ASR 会把噪声和回声尾巴识别成外文短句（"Giuse sẽ."）。
+                std::cout << getTimestamp() << " [ASR] 不含汉字，按误识别丢弃: \"" << text << "\"\n";
+                drop_wake_text = true;
+                drop_reason = "no_cjk";
+            }
             nlohmann::json asr_event = {
                 {"wake_id", job.wake_id}, {"text", drop_wake_text ? "" : text}, {"raw_text", raw_text},
                 {"speaker", speaker_name}, {"speech_start_ns", job.speech_start_ns},
@@ -1839,8 +1863,15 @@ int main(int argc, char* argv[]) {
                 continue;  // models still loading: keep adapting the AEC, no speech handling yet
             }
 
+            // 唤醒会话内（等命令）用 wake_vad_threshold：远处的用户进麦弱；会话外仍用 vad_threshold。
+            const bool in_wake_session = is_speaking
+                ? utterance_wake_id != 0
+                : active_wake_session_id.load(std::memory_order_acquire) != 0;
+            const float speech_threshold = (cfg.wake_vad_threshold > 0.0f && in_wake_session)
+                ? cfg.wake_vad_threshold : cfg.vad_threshold;
+
             if (utterance_contains_wake_event &&
-                    vad_prob > cfg.vad_threshold) {
+                    vad_prob > speech_threshold) {
                 ++post_wake_speech_frames;
             }
 
@@ -1912,7 +1943,7 @@ int main(int argc, char* argv[]) {
 
             std::lock_guard<std::mutex> lock(buffer_mutex);
 
-            if (vad_prob > cfg.vad_threshold) {
+            if (vad_prob > speech_threshold) {
                 if (!is_speaking) {
 #ifdef USE_DOA
                     if (doa_runtime.enabled()) {
@@ -1941,12 +1972,12 @@ int main(int argc, char* argv[]) {
                 }
                 audio_buffer.insert(audio_buffer.end(), vad_frame.begin(), vad_frame.end());
                 vad_segment_max_prob = std::max(vad_segment_max_prob, vad_prob);
-                vad_progress.Publish(vad_prob, cfg.vad_threshold, audio_buffer.size(), true, true);
+                vad_progress.Publish(vad_prob, speech_threshold, audio_buffer.size(), true, true);
                 silence_frames_count = 0;
             } else if (is_speaking) {
                 audio_buffer.insert(audio_buffer.end(), vad_frame.begin(), vad_frame.end());
                 vad_segment_max_prob = std::max(vad_segment_max_prob, vad_prob);
-                vad_progress.Publish(vad_prob, cfg.vad_threshold, audio_buffer.size(), true);
+                vad_progress.Publish(vad_prob, speech_threshold, audio_buffer.size(), true);
 
                 if (post_barge_in_cooldown > 0) {
                     post_barge_in_cooldown--;
@@ -1966,7 +1997,7 @@ int main(int argc, char* argv[]) {
                     std::cout << "\r" << getTimestamp()
                         << " [VAD] 停止说话，触发识别";
                     std::cout << " max_prob=" << formatFloat(vad_segment_max_prob, 2)
-                        << " threshold=" << formatFloat(cfg.vad_threshold, 2);
+                        << " threshold=" << formatFloat(speech_threshold, 2);
 #ifdef USE_DOA
                     SpacemitAudio::MultiSoundLocatorResult doa_result;
                     if (doa_runtime.GetLatestValid(&doa_result)) {

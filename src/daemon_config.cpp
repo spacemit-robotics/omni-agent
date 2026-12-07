@@ -65,7 +65,8 @@ const char* kVoiceChatConfigTemplate = R"({
     "tts": "matcha:zh-en",
     "vad": {
         "threshold":        0.8,
-        "silence_duration": 0.5
+        "silence_duration": 0.5,
+        "wake_threshold":   0.0
     },
     "asr": {
         "engine":             "qwen3-asr",
@@ -83,7 +84,8 @@ const char* kVoiceChatConfigTemplate = R"({
         "ctx_size":           4096,
         "threads":            4,
         "startup_timeout":    120,
-        "extra_args":         []
+        "extra_args":         [],
+        "require_cjk":        false
     },
     "wake": {
         "enabled": false,
@@ -414,6 +416,7 @@ void ParseAsr(const json& j, AsrCfg& asr) {
     GetOpt(a, "threads", asr.threads);
     GetOpt(a, "startup_timeout", asr.startup_timeout);
     GetOpt(a, "extra_args", asr.extra_args);
+    GetOpt(a, "require_cjk", asr.require_cjk);
 }
 
 void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
@@ -439,6 +442,10 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
     if (auto it = j.find("vad"); it != j.end() && it->is_object()) {
         GetOpt(*it, "threshold", vad.threshold);
         GetOpt(*it, "silence_duration", vad.silence_duration);
+        GetOpt(*it, "wake_threshold", vad.wake_threshold);
+    }
+    if (vad.wake_threshold != 0.0f && !(vad.wake_threshold > 0.0f && vad.wake_threshold < 1.0f)) {
+        throw std::runtime_error("vad.wake_threshold must be 0 (same as threshold) or in (0, 1)");
     }
     ParseAsr(j, asr);
     ParseWake(j, wake);
@@ -701,6 +708,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
     j["vad"] = {
         {"threshold", cfg.vad.threshold},
         {"silence_duration", cfg.vad.silence_duration},
+        {"wake_threshold", cfg.vad.wake_threshold},
     };
     j["asr"] = {
         {"engine", cfg.asr.engine},
@@ -719,6 +727,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
         {"threads", cfg.asr.threads},
         {"startup_timeout", cfg.asr.startup_timeout},
         {"extra_args", cfg.asr.extra_args},
+        {"require_cjk", cfg.asr.require_cjk},
     };
     json wake_phrases = json::array();
     for (const auto& phrase : cfg.wake.phrases) {

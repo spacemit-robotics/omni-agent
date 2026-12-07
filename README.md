@@ -209,6 +209,8 @@ voice_chat_daemon restart
 | 启用 MCP 工具 | `mcp.json` 的 `enabled` / `servers` |
 | 调 AEC 参数 | `aec.json`，仅 `mode=voice_chat_aec` 生效 |
 | AEC 参考改用板端硬件回采 | `aec.json` 的 `reference_channel` / `reference_gain_db`，见“AEC 参考信号” |
+| 远处的人唤醒后说命令收不到 | `voice_chat.json` 的 `vad.wake_threshold`：只在唤醒会话内（等命令时）用的 VAD 阈值，会话外仍用 `vad.threshold`；仅 `voice_chat_aec` |
+| 噪声被识别成外文短句 | `voice_chat.json` 的 `asr.require_cjk`：不含汉字的识别结果丢弃，纯中文部署用；仅 `voice_chat_aec` |
 | 让外部程序当大脑 | `voice_chat.json` 的 `bus.enabled` + `bus.external_brain`，见“语音总线” |
 
 ### 唤醒来源
@@ -402,7 +404,7 @@ socket 权限 0600，只有同一用户的进程能连。直接运行时用 `--b
 | `barge_in` | `by`（`wake`/`voice`/`bus`）、`turn_id` | 正在思考或播放时被打断 |
 | `listening.start` | `wake_id`（0 = 不属于唤醒会话） | VAD 开始一段语音 |
 | `listening.end` | `wake_id`、`duration_ms`、`enqueued`（是否送识别）、`doa_deg`（开 DOA 且有效时） | VAD 判定说完 |
-| `asr.final` | `text`（清掉唤醒词后的文本）、`raw_text`、`wake_id`、`speaker`（声纹，空 = 未识别/未开）、`speech_start_ns`（这段话开头的时刻，同 `stamp_ns` 的时钟；含前置缓冲，略早于开口）、`dropped`（`stale`/`empty`/`wake_only`/`unmatched`，没有该字段表示已采纳：送自带 LLM，外部大脑模式下只交给订阅方） | 每段识别结束；声纹拒识的段不识别，没有该事件 |
+| `asr.final` | `text`（清掉唤醒词后的文本）、`raw_text`、`wake_id`、`speaker`（声纹，空 = 未识别/未开）、`speech_start_ns`（这段话开头的时刻，同 `stamp_ns` 的时钟；含前置缓冲，略早于开口）、`dropped`（`stale`/`empty`/`wake_only`/`unmatched`/`no_cjk`，没有该字段表示已采纳：送自带 LLM，外部大脑模式下只交给订阅方） | 每段识别结束；声纹拒识的段不识别，没有该事件 |
 | `turn.start` / `turn.end` | `turn_id`、`kind`（`chat` = LLM 回复，`say` = 总线播报）、`text` / `status`（`completed`/`interrupted`/`failed`） | 一轮开始 / 播完或被打断或出错 |
 
 指令（`status` 随时可用；其余在模型加载完之前回 `not_ready`，启动问候播放期间 `say` 回 `busy`）：
@@ -472,7 +474,7 @@ voice_chat -l
 voice_chat_aec --llm-url http://127.0.0.1:9191/v1 --sample-rate 48000
 ```
 
-常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；语音总线用 `--bus` / `--bus-socket` / `--bus-socket-group` / `--external-brain`；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
+常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；语音总线用 `--bus` / `--bus-socket` / `--bus-socket-group` / `--external-brain`；现场调参用 `--wake-vad-threshold`、`--asr-require-cjk`（对应 `voice_chat.json` 的 `vad.wake_threshold`、`asr.require_cjk`）；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
 
 以下环境变量只用于现场调参和排查，默认值即推荐值，生产配置不需要设置：
 

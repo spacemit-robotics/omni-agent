@@ -236,13 +236,34 @@ int main(int argc, char** argv) {
     require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["external_brain"] ==
         true, "bus.external_brain must show in config-show");
 
+    writeVoiceConfig(config_dir, R"({
+        "vad": {"wake_threshold": 0.35},
+        "asr": {"require_cjk": true}
+    })");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty(), "field tuning config must parse");
+    require(config.vad.wake_threshold == 0.35f, "vad.wake_threshold must parse");
+    require(config.vad.threshold == 0.8f, "vad.wake_threshold must not touch vad.threshold");
+    require(config.asr.require_cjk, "asr.require_cjk must parse");
+    {
+        const auto dumped = nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"];
+        require(dumped["vad"]["wake_threshold"] == 0.35f && dumped["asr"]["require_cjk"] == true,
+            "field tuning must show in config-show");
+    }
+
     for (const char* bad : {
             R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})",
-            R"({"bus": {"enabled": false, "external_brain": true}})"}) {
+            R"({"bus": {"enabled": false, "external_brain": true}})",
+            R"({"vad": {"wake_threshold": 1.0}})",
+            R"({"vad": {"wake_threshold": -0.1}})"}) {
         writeVoiceConfig(config_dir, bad);
         config = omni_agent::LoadConfig(config_dir);
         require(!config.voice_chat_status.error.empty(), std::string("must be rejected: ") + bad);
     }
+
+    writeVoiceConfig(config_dir, R"({})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.vad.wake_threshold == 0.0f && !config.asr.require_cjk, "field tuning must default to off");
 
     writeVoiceConfig(config_dir, R"({
         "wake": {
@@ -327,6 +348,15 @@ int main(int argc, char** argv) {
     require(
         !config.voice_chat_status.error.empty(),
         "malformed voice_chat.json must report a load error");
+
+    require(omni_agent::containsCjk("去门口"), "Chinese text must count as CJK");
+    require(omni_agent::containsCjk("OK，走吧"), "mixed text with Chinese must count as CJK");
+    require(omni_agent::containsCjk("\xE3\x90\x80"), "CJK extension A (U+3400) must count");
+    require(!omni_agent::containsCjk("Giuse sẽ."), "a misrecognised foreign phrase must not count");
+    require(!omni_agent::containsCjk("，。！？"), "Chinese punctuation alone must not count");
+    require(!omni_agent::containsCjk("こんにちは"), "kana must not count");
+    require(!omni_agent::containsCjk(""), "empty text must not count");
+    require(!omni_agent::containsCjk("\xE4\xB8"), "a truncated sequence must not count");
 
     std::cout << "PASS --wake-config-contract" << std::endl;
     return 0;

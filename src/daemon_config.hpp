@@ -55,6 +55,9 @@ struct VadCfg {
     float threshold = 0.8f;
     // 语音结束前需要持续静音的时长，单位秒。
     float silence_duration = 0.5f;
+    // 唤醒会话内（唤醒后等命令）的 VAD 阈值，(0, 1)；0 表示同 threshold。仅 voice_chat_aec。
+    // 几米外说话进麦只有约 -35 dBFS，silero 在 0.4 上下（狗上实测）；会话外仍用 threshold 挡住旁人说话。
+    float wake_threshold = 0.0f;
 };
 
 struct AsrCfg {
@@ -93,6 +96,9 @@ struct AsrCfg {
     int startup_timeout = 120;
     // 追加给 Qwen3-ASR llama-server 的原始参数。
     std::vector<std::string> extra_args;
+    // 识别结果不含汉字时按误识别丢弃（纯中文部署；Qwen3-ASR 会把噪声和回声尾巴识别成外文短句）。
+    // 仅 voice_chat_aec。
+    bool require_cjk = false;
 };
 
 struct KwsWakeCfg {
