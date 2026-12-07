@@ -53,3 +53,12 @@ tests:
     workdir: sdk
     command: |
       bash application/native/omni_agent/tests/test_voice_bus.sh
+
+  - name: omni-agent-speech-split
+    description: Verifies say text is split into clauses for streaming TTS without breaking numbers like 0.5, 1,000 and 10:30.
+    category: functional
+    scopes: [pr]
+    timeout_s: 120
+    workdir: sdk
+    command: |
+      bash application/native/omni_agent/tests/test_speech_split.sh

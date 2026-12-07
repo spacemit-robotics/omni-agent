@@ -215,6 +215,7 @@ set(VOICE_AGENT_COMMON_SOURCES
     src/voice_pipeline.cpp
     src/text_buffer.cpp
     src/tool_speech.cpp
+    src/speech_split.cpp
     src/llm_health.cpp
 )
 

@@ -410,7 +410,7 @@ socket 权限 0600，只有同一用户的进程能连。直接运行时用 `--b
 | name | args | 回复 data | 说明 |
 | --- | --- | --- | --- |
 | `status` | — | `ready`、`state`（`loading`/`idle`/`listening`/`thinking`/`speaking`）、`playing`、`turn_id`、`wake_id`、`hearing`（同 `hearing` 事件的 `ok`） | |
-| `say` | `text`（1–4096 字节） | `turn_id` | 不经 LLM 直接播报；正在思考或播放时回 `busy`，要插话先发 `cancel` 再等 `turn.end` |
+| `say` | `text`（1–4096 字节） | `turn_id` | 不经 LLM 直接播报，按句边合成边播（数字里的 `.` `,` `:` 不切）；正在思考或播放时回 `busy`，要插话先发 `cancel` 再等 `turn.end` |
 | `cancel` | — | `cancelled` | 只停当前这一轮（`say` 的播报，或自带 LLM 的一轮回复，包括已派发、还没开轮的），这一轮以 `turn.end` `interrupted` 结束。没有一轮在进行时（例如只在放唤醒提示音）回 `cancelled=false`，什么都不动：提示音照放，识别照常。这一轮已被唤醒或插话打断、正在收尾时同样不动 |
 | `wake` | — | — | 等同听到唤醒词（播提示音、打断、开命令窗口） |
 

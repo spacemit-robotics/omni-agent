@@ -4,6 +4,7 @@
  */
 
 #include "voice_pipeline.hpp"
+#include "speech_split.hpp"
 
 #include <chrono>
 #include <deque>
@@ -538,24 +539,33 @@ TurnStatus processText(VoicePipelineContext& ctx, const std::string& text) {
 
 TurnStatus speakText(VoicePipelineContext& ctx, const std::string& text) {
     std::cout << "\n" << getTimestamp() << " [播报]: " << text << "\n";
-    bool played = false;
-    if (!text.empty() && !g_barge_in && g_running) {
-        auto result = ctx.tts->Call(text);
-        if (result && result->IsSuccess() && !g_barge_in && g_running) {
-            std::cout << getTimestamp() << " [TTS] 播报 " << result->GetDurationMs() << "ms, "
-                << "RTF=" << std::fixed << std::setprecision(3) << result->GetRTF() << "\n";
-            auto audio_bytes = result->GetAudioData();
-            if (!audio_bytes.empty()) {
-                if (ctx.save_tts_audio) {
-                    ctx.save_tts_audio(audio_bytes);
-                }
-                ctx.enqueue_playback(pcm16BytesToFloat(audio_bytes), ctx.tts_sample_rate);
-                played = true;
-            }
-        } else if (!g_barge_in) {
-            std::cerr << getTimestamp() << " [TTS] 播报合成失败\n";
+    // 按句合成：第一句合成完就开始播，后面的边播边合成（整段合成完再播，长句开口要多等几秒）。
+    const auto parts = omni_agent::splitSpeech(text);
+    int played = 0;
+    int failed = 0;
+    for (size_t i = 0; i < parts.size() && !g_barge_in && g_running; ++i) {
+        auto result = ctx.tts->Call(parts[i]);
+        if (g_barge_in || !g_running) break;
+        if (!result || !result->IsSuccess()) {
+            ++failed;
+            std::cerr << getTimestamp() << " [TTS] 播报第 " << i + 1 << "/" << parts.size()
+                << " 句合成失败: \"" << parts[i] << "\"\n";
+            continue;
         }
+        std::cout << getTimestamp() << " [TTS] 播报 " << i + 1 << "/" << parts.size() << " "
+            << result->GetDurationMs() << "ms, RTF=" << std::fixed << std::setprecision(3) << result->GetRTF() << "\n";
+        auto audio_bytes = result->GetAudioData();
+        if (audio_bytes.empty()) {
+            ++failed;
+            continue;
+        }
+        if (ctx.save_tts_audio) {
+            ctx.save_tts_audio(audio_bytes);
+        }
+        ctx.enqueue_playback(pcm16BytesToFloat(audio_bytes), ctx.tts_sample_rate);
+        ++played;
     }
     if (finishTurn(ctx)) return TurnStatus::kInterrupted;
-    return played ? TurnStatus::kCompleted : TurnStatus::kFailed;
+    // 有一句没合成出来就算失败：订阅方据此知道这段话没说全
+    return played > 0 && failed == 0 ? TurnStatus::kCompleted : TurnStatus::kFailed;
 }
