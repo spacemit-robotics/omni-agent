@@ -1353,8 +1353,8 @@ int CmdStart(int argc, char** argv) {
         std::cerr << "[info] bus.enabled ignored in voice_chat mode (语音总线仅 voice_chat_aec 支持)\n";
     }
     if (cfg.mode == "voice_chat" &&
-            (cfg.vad.wake_threshold > 0.0f || cfg.asr.require_cjk)) {
-        std::cerr << "[info] vad.wake_threshold / asr.require_cjk "
+            (cfg.vad.wake_threshold > 0.0f || cfg.asr.require_cjk || cfg.audio.playback_peak_dbfs != 0.0f)) {
+        std::cerr << "[info] vad.wake_threshold / asr.require_cjk / audio.playback_peak_dbfs "
             << "ignored in voice_chat mode (仅 voice_chat_aec 支持)\n";
     }
     if (cfg.bus.external_brain) {
@@ -1809,6 +1809,10 @@ int CmdStart(int argc, char** argv) {
         }
         if (cfg.asr.require_cjk) {
             vc_args.push_back("--asr-require-cjk");
+        }
+        if (cfg.audio.playback_peak_dbfs != 0.0f) {
+            vc_args.push_back("--playback-peak-dbfs");
+            vc_args.push_back(std::to_string(cfg.audio.playback_peak_dbfs));
         }
         vc_args.push_back("--sample-rate");
         vc_args.push_back(std::to_string(aec_sample_rate));

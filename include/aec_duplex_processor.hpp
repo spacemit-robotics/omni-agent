@@ -127,6 +127,10 @@ public:
         // aec_dump_ref.wav keep the software loopback; the hardware one is in aec_dump_raw.wav.
         int reference_channel = 0;
         float reference_gain_db = 12.0f;
+
+        // Playback peak ceiling in dBFS, (-40, 0); 0 = off. Each queued buffer goes through a
+        // look-ahead limiter (peak_limiter.hpp) for boards that click near full scale.
+        float playback_peak_dbfs = 0.0f;
     };
 
     AecDuplexProcessor();

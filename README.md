@@ -211,6 +211,7 @@ voice_chat_daemon restart
 | AEC 参考改用板端硬件回采 | `aec.json` 的 `reference_channel` / `reference_gain_db`，见“AEC 参考信号” |
 | 远处的人唤醒后说命令收不到 | `voice_chat.json` 的 `vad.wake_threshold`：只在唤醒会话内（等命令时）用的 VAD 阈值，会话外仍用 `vad.threshold`；仅 `voice_chat_aec` |
 | 噪声被识别成外文短句 | `voice_chat.json` 的 `asr.require_cjk`：不含汉字的识别结果丢弃，纯中文部署用；仅 `voice_chat_aec` |
+| 大音量播放有咔哒声 | `voice_chat.json` 的 `audio.playback_peak_dbfs`：播放峰值上限，(-40, 0)，0 关闭；仅 `voice_chat_aec` |
 | 让外部程序当大脑 | `voice_chat.json` 的 `bus.enabled` + `bus.external_brain`，见“语音总线” |
 
 ### 唤醒来源
@@ -474,7 +475,7 @@ voice_chat -l
 voice_chat_aec --llm-url http://127.0.0.1:9191/v1 --sample-rate 48000
 ```
 
-常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；语音总线用 `--bus` / `--bus-socket` / `--bus-socket-group` / `--external-brain`；现场调参用 `--wake-vad-threshold`、`--asr-require-cjk`（对应 `voice_chat.json` 的 `vad.wake_threshold`、`asr.require_cjk`）；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
+常用参数同 `voice_chat`，AEC 额外支持 `--no-aec`、`--no-ns`、`--agc`、`--aec-delay`、`--buffer-frames` 和 `--aec-dump-dir`；语音总线用 `--bus` / `--bus-socket` / `--bus-socket-group` / `--external-brain`；现场调参用 `--wake-vad-threshold`、`--asr-require-cjk`、`--playback-peak-dbfs`（对应 `voice_chat.json` 的 `vad.wake_threshold`、`asr.require_cjk`、`audio.playback_peak_dbfs`）；唤醒额外支持 `--wake-source kws`、`--kws-model-dir`、`--kws-threshold`、`--kws-holdoff-ms` 和 `--kws-partial-threshold`。
 
 以下环境变量只用于现场调参和排查，默认值即推荐值，生产配置不需要设置：
 

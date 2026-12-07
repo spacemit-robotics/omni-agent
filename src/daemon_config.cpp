@@ -37,7 +37,8 @@ const char* kVoiceChatConfigTemplate = R"({
         "playback_rate":    16000,
         "capture_channels": 4,
         "playback_channels": 2,
-        "speech_channel":   1
+        "speech_channel":   1,
+        "playback_peak_dbfs": 0.0
     },
     "audio_frontend": {
         "enabled":                 true,
@@ -274,6 +275,11 @@ void ParseAudio(const json& j, AudioCfg& audio) {
     GetOpt(a, "capture_channels", audio.capture_channels);
     GetOpt(a, "playback_channels", audio.playback_channels);
     GetOpt(a, "speech_channel", audio.speech_channel);
+    GetOpt(a, "playback_peak_dbfs", audio.playback_peak_dbfs);
+    if (audio.playback_peak_dbfs != 0.0f &&
+            !(audio.playback_peak_dbfs > -40.0f && audio.playback_peak_dbfs < 0.0f)) {
+        throw std::runtime_error("audio.playback_peak_dbfs must be 0 (off) or in (-40, 0)");
+    }
 }
 
 void ParseAudioFrontend(const json& j, AudioFrontendCfg& frontend) {
@@ -673,6 +679,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
     audio["capture_channels"] = cfg.audio.capture_channels;
     audio["playback_channels"] = cfg.audio.playback_channels;
     audio["speech_channel"] = cfg.audio.speech_channel;
+    audio["playback_peak_dbfs"] = cfg.audio.playback_peak_dbfs;
 
     json audio_frontend = {
         {"enabled", cfg.audio_frontend.enabled},

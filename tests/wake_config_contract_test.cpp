@@ -251,11 +251,20 @@ int main(int argc, char** argv) {
             "field tuning must show in config-show");
     }
 
+    writeVoiceConfig(config_dir, R"({"audio": {"playback_peak_dbfs": -3.5}})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty() && config.audio.playback_peak_dbfs == -3.5f,
+        "audio.playback_peak_dbfs must parse");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["audio"]["playback_peak_dbfs"] ==
+        -3.5f, "audio.playback_peak_dbfs must show in config-show");
+
     for (const char* bad : {
             R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})",
             R"({"bus": {"enabled": false, "external_brain": true}})",
             R"({"vad": {"wake_threshold": 1.0}})",
-            R"({"vad": {"wake_threshold": -0.1}})"}) {
+            R"({"vad": {"wake_threshold": -0.1}})",
+            R"({"audio": {"playback_peak_dbfs": 1.0}})",
+            R"({"audio": {"playback_peak_dbfs": -40.0}})"}) {
         writeVoiceConfig(config_dir, bad);
         config = omni_agent::LoadConfig(config_dir);
         require(!config.voice_chat_status.error.empty(), std::string("must be rejected: ") + bad);
@@ -264,6 +273,7 @@ int main(int argc, char** argv) {
     writeVoiceConfig(config_dir, R"({})");
     config = omni_agent::LoadConfig(config_dir);
     require(config.vad.wake_threshold == 0.0f && !config.asr.require_cjk, "field tuning must default to off");
+    require(config.audio.playback_peak_dbfs == 0.0f, "the playback limiter must default to off");
 
     writeVoiceConfig(config_dir, R"({
         "wake": {

@@ -68,6 +68,7 @@ struct Config {
     float vad_threshold = 0.8f;
     float wake_vad_threshold = 0.0f;       // 唤醒会话内的 VAD 阈值；0 = 同 vad_threshold
     bool asr_require_cjk = false;          // 识别结果不含汉字按误识别丢弃
+    float playback_peak_dbfs = 0.0f;       // 播放峰值上限；0 = 关闭
     float silence_duration = 0.5f;
     std::string asr_engine = "qwen3-asr";
     std::string asr_endpoint = "http://127.0.0.1:8063/v1/chat/completions";
@@ -301,6 +302,8 @@ Config parseArgs(int argc, char* argv[]) {
             cfg.wake_vad_threshold = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--asr-require-cjk") == 0) {
             cfg.asr_require_cjk = true;
+        } else if (strcmp(argv[i], "--playback-peak-dbfs") == 0 && i + 1 < argc) {
+            cfg.playback_peak_dbfs = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--silence-duration") == 0 && i + 1 < argc) {
             cfg.silence_duration = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--wake-enabled") == 0 || strcmp(argv[i], "--wake") == 0) {
@@ -438,6 +441,7 @@ Config parseArgs(int argc, char* argv[]) {
                 << "  --aec-reference-gain <db> 硬件回采送入 AEC 前的增益 (默认: 12)\n"
                 << "  --wake-echo-guard <auto|on|off> 唤醒后丢弃提示音回声期间的音频; auto = 仅软件回采时丢弃 (默认: auto)\n"
                 << "  --buffer-frames <n>       音频缓冲帧数 (默认: 480)\n"
+                << "  --playback-peak-dbfs <dB> 播放峰值上限, (-40, 0); 板子大音量爆音时用 (默认: 关闭)\n"
                 << "  --sample-rate <hz>        音频采样率 (默认: 48000, 常用: 44100, 48000)\n"
                 << "  --capture-channels <n>    录音声道数 (默认: 1)\n"
                 << "  --playback-channels <n>   播放声道数 (默认: 1)\n"
@@ -887,6 +891,10 @@ int main(int argc, char* argv[]) {
         std::cerr << "错误: --wake-vad-threshold 须在 (0, 1) 之间\n";
         return 1;
     }
+    if (cfg.playback_peak_dbfs != 0.0f && !(cfg.playback_peak_dbfs > -40.0f && cfg.playback_peak_dbfs < 0.0f)) {
+        std::cerr << "错误: --playback-peak-dbfs 须在 (-40, 0) 之间\n";
+        return 1;
+    }
 
 #ifdef USE_VP
     if (cfg.vp_enabled && cfg.vp_database.empty()) {
@@ -951,6 +959,9 @@ int main(int argc, char* argv[]) {
         << (cfg.ns_enabled ? kNsNames[std::clamp(cfg.ns_level, 0, 3)] : "OFF") << "\n";
     std::cout << getTimestamp() << " AGC: " << (cfg.agc_enabled ? "ON" : "OFF")
         << " 固定增益: " << cfg.fixed_gain_db << " dB\n";
+    if (cfg.playback_peak_dbfs != 0.0f) {
+        std::cout << getTimestamp() << " 播放限幅: " << cfg.playback_peak_dbfs << " dBFS\n";
+    }
     if (cfg.wake_vad_threshold > 0.0f) {
         std::cout << getTimestamp() << " 唤醒会话内 VAD 阈值: " << cfg.wake_vad_threshold << "\n";
     }
@@ -1066,6 +1077,7 @@ int main(int argc, char* argv[]) {
     aec_cfg.dump_dir = cfg.aec_dump_dir;
     aec_cfg.echo_null = use_kws_wake && cfg.kws_echo_null;
     aec_cfg.echo_null_first_channel = cfg.kws_echo_null_first_channel;
+    aec_cfg.playback_peak_dbfs = cfg.playback_peak_dbfs;
 
     AecDuplexProcessor aec_processor(aec_cfg);
     if (!aec_processor.initialize()) {

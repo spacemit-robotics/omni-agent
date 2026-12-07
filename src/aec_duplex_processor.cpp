@@ -12,6 +12,7 @@
  */
 
 #include "aec_duplex_processor.hpp"
+#include "peak_limiter.hpp"
 
 // WebRTC includes
 // Internal AEC3 headers need the library's own platform defines to parse.
@@ -942,6 +943,9 @@ void AecDuplexProcessor::enqueuePlayback(const float* samples, size_t count, int
     } else {
         resampled.assign(samples, samples + count);
     }
+
+    omni_agent::limitPeaks(resampled, omni_agent::peakLimitFromDbfs(config_.playback_peak_dbfs),
+        config_.sample_rate);
 
     PlaybackBuffer buffer;
     buffer.samples = std::move(resampled);

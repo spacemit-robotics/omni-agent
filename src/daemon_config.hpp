@@ -31,6 +31,9 @@ struct AudioCfg {
     int playback_channels = 2;
     // 1-based；多声道采集时送入 AEC/VAD/ASR 的主路。
     int speech_channel = 1;
+    // 播放峰值上限，单位 dBFS，(-40, 0)；0 关闭。仅 voice_chat_aec。
+    // SPV 板峰值超过约 -3 dBFS 时输出会断 1~2 ms 出咔哒声（狗上 PCM 96 实测，-3.9 dBFS 正常）。
+    float playback_peak_dbfs = 0.0f;
 };
 
 struct AudioFrontendCfg {
