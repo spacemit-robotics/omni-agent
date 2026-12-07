@@ -484,7 +484,7 @@ voice_chat_aec --llm-url http://127.0.0.1:9191/v1 --sample-rate 48000
 | `WAKE_ACK_GAIN_DB` | `0` | 唤醒提示音增益（dB）。大音量下提示音回声削顶、AEC 消不掉时调低；`voice_chat` 没有 AEC，不读取 |
 | `AEC_ECHO_TAIL_MS` | `0` | 回声守护在提示音之外再多丢的毫秒数（只在 `wake_echo_guard` 生效时） |
 | `AEC_WARMUP_SECONDS` | `12` | 启动预热时长（秒），预热期间播放提示语/扫频让 AEC 跟上设备延迟爬升；`0` 关闭 |
-| `AEC_WARMUP_WAV` | `~/.cache/models/assets/audio/027_system_loading.wav` | 预热用的语音，缺失时退回扫频 |
+| `AEC_WARMUP_WAV` | `~/.cache/models/assets/audio/027_system_loading.wav` | 预热用的语音（“系统加载中”）。未设置时 `voice_chat_daemon` 启动前自动下载默认文件；文件缺失或读取失败时退回扫频 |
 | `AEC_WARMUP_GAIN_DB` / `AEC_WARMUP_DBFS` | `0` / `-22` | 预热语音增益 / 扫频电平 |
 | `AEC_WARMUP_ONCE` | `1` | `0` 时循环预热语音填满 `AEC_WARMUP_SECONDS` |
 | `AEC_TRACK_SECONDS` | `15` | 启动后参考延迟跟踪持续的秒数，之后冻结 |

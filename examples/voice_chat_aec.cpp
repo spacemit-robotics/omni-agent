@@ -2077,9 +2077,10 @@ int main(int argc, char* argv[]) {
             const double f0 = 100.0, f1 = 4000.0, T = 1.5;
             const size_t fade_n = static_cast<size_t>(0.03 * sr);
             std::vector<float> warm;
-            // Prefer a voice prompt as the warm-up signal (env AEC_WARMUP_WAV, or the bundled
-            // 027_system_loading.wav); it is looped with 300 ms gaps to fill warm_s. Speech is
-            // an excellent AEC trainer and sounds intentional. Falls back to the sweep.
+            // Prefer a voice prompt as the warm-up signal (env AEC_WARMUP_WAV, or the default
+            // 027_system_loading.wav that voice_chat_daemon downloads); played once, or looped
+            // with 300 ms gaps to fill warm_s (AEC_WARMUP_ONCE=0). Speech is an excellent AEC
+            // trainer and sounds intentional. Falls back to the sweep.
             {
                 std::string wav_path;
                 if (const char* wp = std::getenv("AEC_WARMUP_WAV")) wav_path = wp;
@@ -2106,12 +2107,16 @@ int main(int argc, char* argv[]) {
                         }
                         warm.resize(total_n);
                     }
-                    std::cout << getTimestamp() << " [AEC] 预热音频: " << wav_path << " (" << (s.size() / static_cast<double>(sr)) << " s, 循环)\n";
+                    std::cout << getTimestamp() << " [AEC] 预热音频: " << wav_path << " (" << (s.size() / static_cast<double>(sr))
+                        << " s, " << (once ? "播一次" : "循环") << ")\n";
+                } else if (!wav_path.empty()) {
+                    std::cout << getTimestamp() << " [AEC] 预热音频读取失败: " << wav_path << " (" << err << ")，改放扫频\n";
                 }
             }
             // Sweep fallback (no prompt, or a silent one). Size the buffer to the sweep first:
             // a once-mode prompt buffer is shorter than total_n and was written past its end.
-            if (warm.empty() || std::all_of(warm.begin(), warm.end(), [](float v) { return v == 0.0f; })) {
+            const bool sweep = warm.empty() || std::all_of(warm.begin(), warm.end(), [](float v) { return v == 0.0f; });
+            if (sweep) {
                 warm.assign(total_n, 0.0f);
                 for (size_t i = 0; i < total_n; ++i) {
                     const size_t k = i % sweep_n;
@@ -2134,8 +2139,13 @@ int main(int argc, char* argv[]) {
             aec_processor.enqueuePlayback(warm, sr);
             warm_end_ms = monotonicMs() + static_cast<long long>(1000.0 * warm.size() / sr);
             echo_guard_until_ms.store(warm_end_ms + 500, std::memory_order_release);
-            std::cout << getTimestamp() << " [AEC] 预热信号 " << (1000.0 * warm.size() / sr / 1000.0) << " s (扫频备用 @ " << warm_dbfs
-                << " dBFS（TTS 加载期间播放，VAD 屏蔽）\n";
+            const double warm_len_s = static_cast<double>(warm.size()) / sr;
+            if (sweep) {
+                std::cout << getTimestamp() << " [AEC] 预热信号 " << warm_len_s << " s（扫频 @ " << warm_dbfs
+                    << " dBFS，TTS 加载期间播放，VAD 屏蔽）\n";
+            } else {
+                std::cout << getTimestamp() << " [AEC] 预热信号 " << warm_len_s << " s（提示语，TTS 加载期间播放，VAD 屏蔽）\n";
+            }
         }
     }
 

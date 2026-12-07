@@ -666,6 +666,37 @@ bool EnsureWakeAckAudio(const DaemonConfig& cfg) {
     return true;
 }
 
+// voice_chat_aec 启动预热时播放的提示语（“系统加载中”），缺失时它改放扫频。
+const char kAecWarmupAudio[] =
+    "~/.cache/models/assets/audio/027_system_loading.wav";
+const char kAecWarmupAudioUrl[] =
+    "https://archive.spacemit.com/spacemit-ai/model_zoo/assets/audio/"
+    "027_system_loading.wav";
+
+// Best effort: without the prompt voice_chat_aec plays the sweep instead.
+void EnsureAecWarmupAudio(const DaemonConfig& cfg) {
+    if (cfg.mode != "voice_chat_aec") {
+        return;
+    }
+    const char* wav = std::getenv("AEC_WARMUP_WAV");
+    const char* secs = std::getenv("AEC_WARMUP_SECONDS");
+    if ((wav && *wav) || (secs && *secs && std::atof(secs) <= 0.0)) {
+        return;
+    }
+    const std::string path = omni_agent::ExpandUser(kAecWarmupAudio);
+    if (FileExists(path)) {
+        return;
+    }
+    std::cerr << "[info] downloading AEC warm-up prompt " << kAecWarmupAudioUrl
+        << "\n";
+    std::string error;
+    if (!DownloadFile(kAecWarmupAudioUrl, path, &error)) {
+        std::cerr << "[warn] 下载预热提示语失败，预热改放扫频: " << error << "\n";
+        return;
+    }
+    std::cerr << "[info] AEC warm-up prompt ready: " << path << "\n";
+}
+
 bool SetSocketTimeout(int fd, int timeout_ms) {
     if (timeout_ms <= 0) {
         timeout_ms = 1;
@@ -1445,6 +1476,7 @@ int CmdStart(int argc, char** argv) {
     if (!EnsureWakeAckAudio(cfg)) {
         return 1;
     }
+    EnsureAecWarmupAudio(cfg);
 
     // 5. 音频设备解析
     int input_id = cfg.audio.input_device_id;
