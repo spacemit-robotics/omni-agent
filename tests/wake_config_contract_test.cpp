@@ -218,6 +218,7 @@ int main(int argc, char** argv) {
     require(config.bus.enabled, "bus.enabled must parse");
     require(config.bus.socket == omni_agent::ExpandUser("~/omni/voice.sock") &&
         config.bus.socket.front() == '/', "bus.socket must parse and expand ~");
+    require(!config.bus.external_brain, "external brain must default to off");
     require(config.bus.socket_group.empty(), "socket group must default to empty (0600)");
 
     writeVoiceConfig(config_dir, R"({
@@ -229,8 +230,15 @@ int main(int argc, char** argv) {
     require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["socket_group"] ==
         "robot-agent", "bus.socket_group must show in config-show");
 
+    writeVoiceConfig(config_dir, R"({"bus": {"enabled": true, "external_brain": true}})");
+    config = omni_agent::LoadConfig(config_dir);
+    require(config.voice_chat_status.error.empty() && config.bus.external_brain, "bus.external_brain must parse");
+    require(nlohmann::json::parse(omni_agent::DumpMergedConfig(config))["voice_chat"]["bus"]["external_brain"] ==
+        true, "bus.external_brain must show in config-show");
+
     for (const char* bad : {
-            R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})"}) {
+            R"({"bus": {"enabled": false, "socket_group": "robot-agent"}})",
+            R"({"bus": {"enabled": false, "external_brain": true}})"}) {
         writeVoiceConfig(config_dir, bad);
         config = omni_agent::LoadConfig(config_dir);
         require(!config.voice_chat_status.error.empty(), std::string("must be rejected: ") + bad);

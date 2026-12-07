@@ -137,6 +137,8 @@ struct Config {
     std::string bus_socket;
     // 非空时 socket 0660、属组为它，同组的进程（例如另一个用户跑的大脑）也能连
     std::string bus_socket_group;
+    // 外部大脑：识别结果只经总线交给订阅方，不初始化 LLM / MCP（须开总线）
+    bool external_brain = false;
 
 #ifdef USE_DOA
     omni_agent::DoaRuntimeConfig doa;
@@ -289,6 +291,8 @@ Config parseArgs(int argc, char* argv[]) {
             cfg.bus_socket = argv[++i];
         } else if (strcmp(argv[i], "--bus-socket-group") == 0 && i + 1 < argc) {
             cfg.bus_socket_group = argv[++i];
+        } else if (strcmp(argv[i], "--external-brain") == 0) {
+            cfg.external_brain = true;
         } else if (strcmp(argv[i], "--vad-threshold") == 0 && i + 1 < argc) {
             cfg.vad_threshold = std::stof(argv[++i]);
         } else if (strcmp(argv[i], "--silence-duration") == 0 && i + 1 < argc) {
@@ -454,6 +458,7 @@ Config parseArgs(int argc, char* argv[]) {
                 << "                            (无 XDG_RUNTIME_DIR 时 ~/.cache/omni_agent/voice.sock)\n"
                 << "  --bus-socket <path>       指定总线 socket 路径 (同时开启总线)\n"
                 << "  --bus-socket-group <组>   socket 改为 0660、属组为该组, 同组进程也能连 (须开总线, 进程要在该组里)\n"
+                << "  --external-brain          外部大脑: 识别结果只经总线交给订阅方, 不调自带 LLM/MCP (须开总线)\n"
                 << "\n声纹识别 (Voiceprint):\n"
                 << "  -vp, --voiceprint         开启声纹识别\n"
                 << "  --vp-database <file>      声纹数据库文件 (开启VP时必填)\n"
@@ -862,7 +867,11 @@ int main(int argc, char* argv[]) {
         std::cerr << "错误: --bus-socket-group 须同时开启语音总线 (--bus 或 --bus-socket)\n";
         return 1;
     }
-    if (cfg.llm_url.empty()) {
+    if (cfg.external_brain && !cfg.bus_enabled) {
+        std::cerr << "错误: --external-brain 须同时开启语音总线 (--bus 或 --bus-socket)，否则没人接用户的话\n";
+        return 1;
+    }
+    if (!cfg.external_brain && cfg.llm_url.empty()) {
         std::cerr << "错误: 必须通过 --llm-url 指定 LLM API 地址\n";
         return 1;
     }
@@ -878,8 +887,12 @@ int main(int argc, char* argv[]) {
     std::cout << getTimestamp() << "    带 AEC 的语音对话系统 (全双工模式)\n";
     std::cout << getTimestamp() << " ========================================\n";
     std::cout << getTimestamp() << " TTS后端: " << cfg.tts_type << "\n";
-    std::cout << getTimestamp() << " LLM模型: " << cfg.llm_model << "\n";
-    std::cout << getTimestamp() << " LLM URL: " << cfg.llm_url << "\n";
+    if (cfg.external_brain) {
+        std::cout << getTimestamp() << " LLM: 外部大脑（识别结果经语音总线交给订阅方）\n";
+    } else {
+        std::cout << getTimestamp() << " LLM模型: " << cfg.llm_model << "\n";
+        std::cout << getTimestamp() << " LLM URL: " << cfg.llm_url << "\n";
+    }
     std::cout << getTimestamp() << " ASR后端: " << cfg.asr_engine;
     if (cfg.asr_engine == "qwen3-asr") {
         std::cout << " (" << cfg.asr_endpoint << ", model=" << cfg.asr_model << ")";
@@ -936,13 +949,16 @@ int main(int argc, char* argv[]) {
     // -------------------------------------------------------------------------
     // 1-4. 初始化引擎
     // -------------------------------------------------------------------------
-    auto llm_result = initLLM(cfg.llm_model, cfg.llm_url, cfg.system_prompt, cfg.max_tokens);
-    if (!llm_result.llm) return 1;
+    // 外部大脑模式不建 LLM：processText 不会被调用，pipeline_ctx.llm 留空。
+    auto llm_result = cfg.external_brain
+        ? LLMInitResult{}
+        : initLLM(cfg.llm_model, cfg.llm_url, cfg.system_prompt, cfg.max_tokens);
+    if (!cfg.external_brain && !llm_result.llm) return 1;
     auto llm = llm_result.llm;
-    if (cfg.reasoning_budget >= 0) {
+    if (llm && cfg.reasoning_budget >= 0) {
         llm->update_reasoning_budget(cfg.reasoning_budget);
     }
-    if (!cfg.llm_extra_body.empty()) {
+    if (llm && !cfg.llm_extra_body.empty()) {
         try {
             llm->update_extra_body(cfg.llm_extra_body);
         } catch (const std::exception& e) {
@@ -1058,9 +1074,11 @@ int main(int argc, char* argv[]) {
     // -------------------------------------------------------------------------
 #ifdef USE_MCP
     MCPInitResult mcp;
-    initMCP(cfg.mcp_config_path, llm, system_prompt, mcp,
-            cfg.llm_url,
-            cfg.llm_model_set ? cfg.llm_model : "");
+    if (!cfg.external_brain) {
+        initMCP(cfg.mcp_config_path, llm, system_prompt, mcp,
+                cfg.llm_url,
+                cfg.llm_model_set ? cfg.llm_model : "");
+    }
 #endif
 
     // -------------------------------------------------------------------------
@@ -1675,8 +1693,18 @@ int main(int argc, char* argv[]) {
                 {"speaker", speaker_name}, {"speech_start_ns", job.speech_start_ns},
             };
             if (drop_reason) asr_event["dropped"] = drop_reason;
-            bus.Publish("asr.final", std::move(asr_event));
-            if (!drop_wake_text) {
+            const size_t asr_subscribers = bus.Publish("asr.final", std::move(asr_event));
+            if (!drop_wake_text && cfg.external_brain) {
+                // 外部大脑：这句话只经 asr.final 交给订阅方，不开 LLM 轮；要说话由订阅方发 say。
+                closeWakeSession(job.wake_id);
+                if (asr_subscribers == 0) {
+                    std::cout << getTimestamp() << " [Bus] 外部大脑没有连上总线，这句话没人接: \""
+                        << text << "\"\n";
+                } else {
+                    std::cout << getTimestamp() << " [Bus] 交给外部大脑: \"" << text << "\"\n";
+                }
+                std::cout << getTimestamp() << " [等待语音输入...]\n" << std::flush;
+            } else if (!drop_wake_text) {
                 closeWakeSession(job.wake_id);
                 std::lock_guard<std::mutex> lock2(g_process_thread_mutex);
                 if (g_process_thread && g_process_thread->joinable()) {

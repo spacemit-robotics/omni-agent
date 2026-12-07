@@ -168,6 +168,9 @@ struct BusCfg {
     // socket 的属组；非空时 socket 0660，同组的进程也能连（例如另一个用户跑的大脑）。
     // 空 = 0600，只有同一用户能连。须同时 enabled，daemon 要在这个组里。
     std::string socket_group;
+    // 外部大脑：识别结果只经总线 asr.final 交给订阅方，不调自带 LLM / MCP，也不拉起 llama-server；
+    // 说话走总线 say。须同时 enabled。
+    bool external_brain = false;
 };
 
 struct LlmCfg {

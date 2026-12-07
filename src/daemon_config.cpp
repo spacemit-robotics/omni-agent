@@ -128,7 +128,8 @@ const char* kVoiceChatConfigTemplate = R"({
     "bus": {
         "enabled": false,
         "socket":  "",
-        "socket_group": ""
+        "socket_group": "",
+        "external_brain": false
     },
     "startup_greeting": "你好，请问有什么可以帮到您？",
     "log_dir":  "~/.cache/omni_agent/logs",
@@ -455,9 +456,13 @@ void ParseVoiceChat(const json& j, DaemonConfig& cfg) {
         GetOpt(*it, "enabled", bus.enabled);
         GetOpt(*it, "socket", bus.socket);
         GetOpt(*it, "socket_group", bus.socket_group);
+        GetOpt(*it, "external_brain", bus.external_brain);
     }
     if (!bus.socket_group.empty() && !bus.enabled) {
         throw std::runtime_error("bus.socket_group needs bus.enabled");
+    }
+    if (bus.external_brain && !bus.enabled) {
+        throw std::runtime_error("bus.external_brain needs bus.enabled: without the bus nobody hears the user");
     }
     GetOpt(j, "startup_greeting", startup_greeting);
     GetOpt(j, "log_dir", log_dir);
@@ -756,6 +761,7 @@ json VoiceChatJson(const DaemonConfig& cfg) {
         {"enabled", cfg.bus.enabled},
         {"socket", cfg.bus.socket},
         {"socket_group", cfg.bus.socket_group},
+        {"external_brain", cfg.bus.external_brain},
     };
     j["startup_greeting"] = cfg.startup_greeting;
     j["log_dir"] = cfg.log_dir;
