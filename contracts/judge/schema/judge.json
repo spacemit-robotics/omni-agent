@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "判断服务契约 judge/1",
+  "description": "hello 的 state、各指令的 args、回复 data 和事件 data。信封见 ../../envelope/envelope.json，语义见 ../README.md。未知字段忽略，所以不设 additionalProperties: false。",
+  "$defs": {
+    "name": {"type": "string", "minLength": 1},
+    "probability": {"type": "number", "minimum": 0, "maximum": 1},
+    "question_type": {"enum": ["choice", "score", "yes_no"]},
+
+    "state": {
+      "type": "object",
+      "required": ["contract", "ready", "engine", "model", "limits"],
+      "properties": {
+        "contract": {"type": "string", "pattern": "^judge/[0-9]+$"},
+        "ready": {"type": "boolean"},
+        "engine": {"$ref": "#/$defs/name"},
+        "model": {"$ref": "#/$defs/name"},
+        "limits": {
+          "type": "object",
+          "required": ["max_questions", "max_options", "max_request_bytes", "question_types"],
+          "properties": {
+            "max_questions": {"type": "integer", "minimum": 1},
+            "max_options": {"type": "integer", "minimum": 2},
+            "max_request_bytes": {"type": "integer", "minimum": 1},
+            "question_types": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/name"}}
+          }
+        }
+      }
+    },
+
+    "question": {
+      "type": "object",
+      "required": ["type", "instructions"],
+      "properties": {
+        "type": {"$ref": "#/$defs/name", "description": "choice / score / yes_no；别的值提供方回 unsupported"},
+        "instructions": {"$ref": "#/$defs/name"},
+        "criteria": {}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"type": {"const": "choice"}}, "required": ["type"]},
+          "then": {"required": ["criteria"], "properties": {"criteria": {"type": "object", "minProperties": 2, "additionalProperties": {"type": "string"}}}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "score"}}, "required": ["type"]},
+          "then": {"required": ["criteria"], "properties": {"criteria": {"type": "array", "minItems": 2, "items": {"type": "string"}}}}
+        },
+        {
+          "if": {"properties": {"type": {"const": "yes_no"}}, "required": ["type"]},
+          "then": {"properties": {"criteria": {"type": "object", "properties": {"false": {"type": "string"}, "true": {"type": "string"}}, "additionalProperties": false}}}
+        }
+      ]
+    },
+
+    "answer": {
+      "type": "object",
+      "required": ["type", "confidence"],
+      "properties": {
+        "type": {"$ref": "#/$defs/question_type"},
+        "confidence": {"$ref": "#/$defs/probability"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"type": {"const": "choice"}}, "required": ["type"]},
+          "then": {"required": ["choice", "probabilities"], "properties": {
+            "choice": {"$ref": "#/$defs/name"},
+            "probabilities": {"type": "object", "minProperties": 2, "additionalProperties": {"$ref": "#/$defs/probability"}}
+          }}
+        },
+        {
+          "if": {"properties": {"type": {"const": "score"}}, "required": ["type"]},
+          "then": {"required": ["score", "probabilities"], "properties": {
+            "score": {"type": "number", "minimum": 0},
+            "probabilities": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/probability"}}
+          }}
+        },
+        {
+          "if": {"properties": {"type": {"const": "yes_no"}}, "required": ["type"]},
+          "then": {"required": ["probability"], "properties": {"probability": {"$ref": "#/$defs/probability"}}}
+        }
+      ]
+    },
+
+    "args": {
+      "status": {"type": "object"},
+      "ask": {
+        "type": "object",
+        "required": ["context", "questions"],
+        "properties": {
+          "context": {"type": ["string", "object"]},
+          "questions": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/question"}}
+        }
+      }
+    },
+
+    "reply_data": {
+      "status": {"$ref": "#/$defs/state"},
+      "ask": {
+        "type": "object",
+        "required": ["answers", "latency_ms"],
+        "properties": {
+          "answers": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/answer"}},
+          "latency_ms": {"type": "number", "minimum": 0},
+          "x": {"type": "object", "description": "引擎专用字段，大脑不依赖"}
+        }
+      }
+    },
+
+    "event_data": {
+      "state.changed": {"$ref": "#/$defs/state"}
+    }
+  }
+}

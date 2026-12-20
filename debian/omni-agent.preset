@@ -1,0 +1,2 @@
+disable omni-agent.target
+disable omni-agent-*.service

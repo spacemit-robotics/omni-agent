@@ -1,0 +1,18 @@
+[Unit]
+Description=Omni Agent runtime
+PartOf=omni-agent.target
+ConditionPathExists=/etc/omni-agent/robot.toml
+
+[Service]
+User=omni-agent
+Group=omni-agent
+WorkingDirectory=/var/lib/omni-agent
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/omni-agent run runtime
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=omni-agent.target

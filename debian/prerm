@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+# Keep live services untouched on upgrade. Remove only this package's activation links.
+if [ "$1" = remove ] && [ ! -e /etc/systemd/system/omni-agent.target ]; then
+    set -- omni-agent.target omni-agent-runtime.service omni-agent-judge.service \
+        omni-agent-core.service omni-agent-planner.service
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop "$@"
+    fi
+    systemctl --no-reload disable "$@"
+fi
+
+#DEBHELPER#

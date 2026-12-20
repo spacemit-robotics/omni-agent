@@ -1,0 +1,6 @@
+[Unit]
+Description=Omni Agent configured services
+ConditionPathExists=/etc/omni-agent/robot.toml
+
+[Install]
+WantedBy=multi-user.target

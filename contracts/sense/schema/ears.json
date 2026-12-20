@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "感官契约：耳朵 v1",
+  "description": "hello 的 state（耳朵的部分）、各指令的 args、回复 data 和事件 data。信封见 ../../envelope/envelope.json，语义见 ../ears.md。未知字段忽略，所以不设 additionalProperties: false。",
+  "$defs": {
+    "wake_id": {"type": "integer", "minimum": 0, "description": "唤醒会话；0 = 不属于任何唤醒"},
+    "turn_id": {"type": "integer", "minimum": 0, "description": "嘴的播报轮次；0 = 没在播"},
+    "state": {
+      "type": "object",
+      "description": "hello 的 state 和 status 的回复里耳朵的部分；同一条连接也是嘴时，还要满足 mouth.json 的 state",
+      "required": ["wake_id"],
+      "properties": {
+        "wake_id": {"$ref": "#/$defs/wake_id", "description": "当前唤醒会话"},
+        "hearing": {"type": "boolean", "description": "收音活着。可选，但应当报：不报时大脑只能当它听得见"}
+      }
+    },
+    "args": {
+      "status": {"type": "object"},
+      "wake": {"type": "object", "description": "订阅方要求唤醒；可选指令，不支持回 unsupported"}
+    },
+    "reply_data": {
+      "status": {"$ref": "#/$defs/state"},
+      "wake": {"type": "object"}
+    },
+    "event_data": {
+      "wake": {
+        "type": "object",
+        "required": ["wake_id", "source", "interrupted"],
+        "properties": {
+          "wake_id": {"type": "integer", "minimum": 1},
+          "source": {
+            "enum": ["kws", "hid", "bus"],
+            "description": "kws：说唤醒词；hid：唤醒按键；这两个是安全停止。bus：订阅方发 wake 指令引起的，不停"
+          },
+          "interrupted": {"type": "boolean", "description": "唤醒时打断了正在播的一轮"}
+        }
+      },
+      "listening.start": {
+        "type": "object",
+        "required": ["wake_id"],
+        "properties": {"wake_id": {"$ref": "#/$defs/wake_id"}}
+      },
+      "listening.end": {
+        "type": "object",
+        "required": ["wake_id", "duration_ms", "enqueued"],
+        "properties": {
+          "wake_id": {"$ref": "#/$defs/wake_id"},
+          "duration_ms": {"type": "integer", "minimum": 0},
+          "enqueued": {"type": "boolean", "description": "这段送没送识别"},
+          "doa_deg": {"type": "number", "minimum": 0, "maximum": 360, "description": "可选，声源方向"}
+        }
+      },
+      "asr.final": {
+        "type": "object",
+        "required": ["text", "raw_text", "wake_id", "speaker"],
+        "properties": {
+          "text": {"type": "string", "description": "指令文本，已去掉唤醒词；带 dropped 时可以为空"},
+          "raw_text": {"type": "string", "description": "识别原文"},
+          "wake_id": {"$ref": "#/$defs/wake_id", "description": "这段话属于哪次唤醒；提供方的命令窗口之外开口的段为 0"},
+          "speaker": {"type": "string", "description": "声纹身份；空 = 未识别或没开"},
+          "dropped": {"type": "string", "minLength": 1, "description": "可选：这段被丢弃的原因，取值由提供方定；有这个字段大脑就忽略这段"},
+          "speech_start_ns": {"type": "integer", "description": "可选但应当给：这段话开口的时刻，和信封的 stamp_ns 同一个时钟；大脑拿它和唤醒、播报的时刻比"}
+        }
+      },
+      "barge_in": {
+        "type": "object",
+        "required": ["by", "turn_id"],
+        "properties": {
+          "by": {"enum": ["wake", "voice", "bus"]},
+          "turn_id": {"$ref": "#/$defs/turn_id"}
+        }
+      },
+      "hearing": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {"type": "boolean", "description": "false：收音停了，听不到唤醒；true：又有了"},
+          "reason": {"type": "string", "minLength": 1, "description": "可选，停了的原因"},
+          "silent_ms": {"type": "integer", "minimum": 0, "description": "可选，多久没有音频了"}
+        }
+      }
+    }
+  }
+}

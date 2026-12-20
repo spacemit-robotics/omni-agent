@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Omni Agent
+Source: https://github.com/spacemit-robotics/omni-agent
+
+Files: *
+Copyright: 2026 SpacemiT (Hangzhou) Technology Co. Ltd.
+License: Apache-2.0
+ On Debian systems the full text of the Apache License, Version 2.0
+ is available in /usr/share/common-licenses/Apache-2.0.

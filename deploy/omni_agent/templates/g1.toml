@@ -1,0 +1,61 @@
+# Unitree G1 的模板（经 humanoid_common 的操作服务控制，humanoid runtime）。本机配置（/etc/omni-agent/robot.toml）里写了的
+# 覆盖这里；各项的说明见 deploy/README.md。只在 MuJoCo 仿真里跑过，实机没跑过。
+
+stop_sources = ["remote", "app"]   # 手柄、手机 / 终端的操作台都能停（它们直连操作服务，不经大脑）；有硬件急停再加 "estop"
+
+[robot]
+name = "小吉"
+body = "双足人形机器人，高约 1.3 米"
+# wake_word = "…"                  # 本机配置里按语音前端的唤醒词写
+
+[runtime]
+state_dir = "/var/lib/omni-agent/humanoid"
+operator_socket = "/run/omni-agent/humanoid-operator.sock"
+name = "humanoid"                  # 本体 runtime 包注册的名字（入口点组 omni_agent.runtimes）：humanoid_common 的机型共用一个
+operator = { robot = "g1" }        # 是哪台：操作服务的机器人名（它的连接文件所在的目录）
+# 启动器起的 runtime 跑在 omni-agent 用户下；操作服务的连接文件（带令牌）是 0600、目录 0700，只有跑 hmi_runtime 的
+# 用户读得到。所以 hmi_runtime 也要用 omni-agent 用户跑，连接文件的位置写在本机配置里。这一条没在真的安装上验过
+# （仿真里 runtime 和 hmi_runtime 是同一个普通用户手工起的），见 humanoid runtime 的 README「没做的」：
+# operator = { robot = "g1", connection_file = "<hmi_runtime 的 XDG_STATE_HOME>/humanoid-operator/g1/connection.json" }
+# 走、转用哪个策略、多快；放出哪些动作。策略名和动作名是运控配置（humanoid_unitree_g1 的 g1.yaml）里的：
+walk = { policy = "stand", speed = { vx = 0.3, vy = 0.2, wz = 0.5 } }
+
+[[runtime.skills]]
+id = "wave"
+policy = "sonic"
+action = "wave_high"
+standard_id = "gesture.wave"
+title = "挥手"
+description = "站着高举右手挥几下再放下"
+max_duration_s = 25
+
+[[runtime.skills]]
+id = "clap"
+policy = "sonic"
+action = "clap_short"
+title = "鼓掌"
+description = "站着鼓几下掌"
+max_duration_s = 25
+
+[[runtime.skills]]
+id = "handshake"
+policy = "sonic"
+action = "handshake"
+title = "握手"
+description = "伸出右手等人握，再收回"
+risk_class = "elevated"
+max_duration_s = 30
+operator_checks = ["对面的人站稳了、知道要握手"]
+# 第一次起来停止是锁存着的：检查过机器人再 omni-agent-humanoid unlock。上电、站起来（到 RL）归操作员，大脑不做。
+
+# 标准词表以外的动作怎么说：句子里有这些词就交慢脑，免得快脑只认出同一句里的方向。
+[core.fast]
+beyond = ["跳", "舞", "踢", "鼓掌", "握手", "飞吻", "指"]
+
+# 快脑的白名单兼选项措辞：只有这里列出的能力由快脑直接做，其余交慢脑（ADR-0004 补充 2026-10-23）
+[core.fast.judge_labels]
+"stop" = "停下"
+"none" = "以上都不是"
+"body:move_relative" = "往前走"
+"body:rotate_relative" = "原地转身"
+"body:wave" = "挥手打招呼"

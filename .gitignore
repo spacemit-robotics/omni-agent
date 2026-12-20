@@ -1,22 +1,9 @@
-build/
-*.so
-*.whl
 __pycache__/
-*.onnx
-*.pyc
-# Compiled
-*.so
-*.o
-*.pyc
-__pycache__/
-*.pyo
-
-# Packages
-*.whl
-*.egg
 *.egg-info/
+.env
 dist/
-build/
-
-# Cache
-.cache/
+.venv/
+.pytest_cache/
+uv.lock
+*.whl
+.DS_Store

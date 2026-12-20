@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/pkg-info.mk
+export PYBUILD_SYSTEM = pyproject
+export PYBUILD_NAME = spacemit-omni-agent
+
+%:
+	dh $@ --with python3 --buildsystem=pybuild
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	PYTHONPATH=deploy:robot_brain/src python3 -m unittest discover -s deploy/tests -p test_strict.py
+	PYTHONPATH=deploy:robot_brain/src python3 -m unittest discover -s deploy/tests -p test_debian.py
+	PYTHONPATH=deploy:robot_brain/src python3 -m unittest discover -s deploy/tests -p test_examples.py
+endif
+
+# Only the operator may select, enable or start services, including on upgrades.
+override_dh_installsystemd:
+	dh_installsystemd --no-scripts --no-enable --no-start --no-stop-on-upgrade
+
+# Hatch normalizes source archive timestamps. Match them to the changelog for both build paths.
+execute_before_dh_builddeb:
+	find debian/spacemit-omni-agent -type f -exec touch -d "@$(SOURCE_DATE_EPOCH)" {} +

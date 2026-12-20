@@ -1,0 +1,19 @@
+Source: spacemit-omni-agent
+Section: utils
+Priority: optional
+Maintainer: SpaceMiT Robotics <robot_team@spacemit.com>
+Build-Depends: debhelper-compat (= 13), dh-python, python3-all (>= 3.11),
+ python3-hatchling (>= 1.27), pybuild-plugin-pyproject, python3-httpx (>= 0.27) <!nocheck>
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/spacemit-robotics/omni-agent
+
+Package: spacemit-omni-agent
+Architecture: all
+Depends: ${misc:Depends}, ${python3:Depends}, adduser, systemd,
+ python3 (>= 3.11), python3-httpx (>= 0.27)
+Recommends: python3-pil (>= 10), python3-jsonschema (>= 4.18)
+Description: SpaceMiT robot agent and command-line launcher
+ Provides the decision core, optional planner and judge, integration
+ contracts, and systemd units. Hardware runtimes and speech services
+ are installed separately. Services require explicit configuration.

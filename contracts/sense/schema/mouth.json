@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "感官契约：嘴 v1",
+  "description": "hello 的 state（嘴的部分）、各指令的 args、回复 data 和事件 data。信封见 ../../envelope/envelope.json，语义见 ../mouth.md。未知字段忽略，所以不设 additionalProperties: false。",
+  "$defs": {
+    "turn_id": {"type": "integer", "minimum": 0, "description": "播报轮次；0 = 没在播"},
+    "kind": {"type": "string", "minLength": 1, "description": "say = 订阅方的 say 引起的；其他取值由提供方定（例如它自己对话的回复）"},
+    "state": {
+      "type": "object",
+      "description": "hello 的 state 和 status 的回复里嘴的部分；同一条连接也是耳朵时，还要满足 ears.json 的 state",
+      "required": ["ready", "turn_id"],
+      "properties": {
+        "ready": {"type": "boolean", "description": "能不能接 say；false 时 say 回 not_ready"},
+        "turn_id": {"$ref": "#/$defs/turn_id", "description": "正在播的一轮"}
+      }
+    },
+    "args": {
+      "say": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string", "minLength": 1, "description": "提供方可以设长度上限，超了回 bad_request"}}
+      },
+      "cancel": {"type": "object"},
+      "status": {"type": "object"}
+    },
+    "reply_data": {
+      "say": {
+        "type": "object",
+        "required": ["turn_id"],
+        "properties": {"turn_id": {"type": "integer", "minimum": 1}}
+      },
+      "cancel": {
+        "type": "object",
+        "required": ["cancelled"],
+        "properties": {"cancelled": {"type": "boolean", "description": "有没有停下一轮；没在播时为 false，且没有别的作用（SM-2）"}}
+      },
+      "status": {"$ref": "#/$defs/state"}
+    },
+    "event_data": {
+      "turn.start": {
+        "type": "object",
+        "required": ["turn_id", "kind", "text"],
+        "properties": {
+          "turn_id": {"type": "integer", "minimum": 1},
+          "kind": {"$ref": "#/$defs/kind"},
+          "text": {"type": "string"}
+        }
+      },
+      "turn.end": {
+        "type": "object",
+        "required": ["turn_id", "kind", "status"],
+        "properties": {
+          "turn_id": {"type": "integer", "minimum": 1},
+          "kind": {"$ref": "#/$defs/kind"},
+          "status": {"enum": ["completed", "interrupted", "failed"]}
+        }
+      }
+    }
+  }
+}
