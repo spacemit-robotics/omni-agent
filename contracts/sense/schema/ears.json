@@ -7,11 +7,12 @@
     "turn_id": {"type": "integer", "minimum": 0, "description": "嘴的播报轮次；0 = 没在播"},
     "state": {
       "type": "object",
-      "description": "hello 的 state 和 status 的回复里耳朵的部分；同一条连接也是嘴时，还要满足 mouth.json 的 state",
-      "required": ["wake_id"],
+      "description": "大脑控制连接的 hello.data.state 和 status 回复。提供播报时还要满足 mouth.json 的 state。",
+      "required": ["wake_id", "role", "hearing"],
       "properties": {
+        "role": {"const": "controller", "description": "此连接已被授予语音控制权"},
         "wake_id": {"$ref": "#/$defs/wake_id", "description": "当前唤醒会话"},
-        "hearing": {"type": "boolean", "description": "收音活着。可选，但应当报：不报时大脑只能当它听得见"}
+        "hearing": {"type": "boolean", "description": "收音是否正常。false 时保留连接并禁止运动"}
       }
     },
     "args": {

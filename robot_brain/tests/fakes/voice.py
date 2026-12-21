@@ -102,7 +102,7 @@ class FakeVoice:
                 await self._end("interrupted")
             return Reply(True, data={"cancelled": was})
         if name == "status":
-            return Reply(True, data={"ready": True, "turn_id": self.current or 0, "wake_id": 0,
+            return Reply(True, data={"role": "controller", "ready": True, "turn_id": self.current or 0, "wake_id": 0,
                                      "hearing": self.hearing_ok})
         return Reply.error("unsupported", f"unknown command: {name}")
 

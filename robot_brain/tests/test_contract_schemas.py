@@ -46,6 +46,16 @@ def _refs(node: Any) -> list[str]:
 
 @unittest.skipIf(Draft202012Validator is None, "没装 jsonschema")
 class SchemaFilesTest(unittest.TestCase):
+    def test_voice_control_handshake_requires_role_and_hearing(self):
+        validator = Draft202012Validator({"$ref": f"{EARS.as_uri()}#/$defs/state"}, registry=_registry())
+        state = {"wake_id": 0, "role": "controller", "hearing": False}
+        validator.validate(state)
+        validator.validate({**state, "hearing": True, "ready": True, "turn_id": 0})
+        for field in ("role", "hearing"):
+            self.assertFalse(validator.is_valid({k: v for k, v in state.items() if k != field}))
+        self.assertFalse(validator.is_valid({**state, "role": "observer"}))
+        self.assertFalse(validator.is_valid({**state, "hearing": 1}))
+
     def test_every_schema_is_valid_and_its_refs_resolve(self) -> None:
         registry = _registry()
         files = sorted(CONTRACTS.rglob("*.json"))

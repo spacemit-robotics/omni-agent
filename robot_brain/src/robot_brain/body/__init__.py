@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,30 @@ from robot_brain.envelope import MAX_LINE, Connection, RemoteError, Reply, Unkno
 log = logging.getLogger(__name__)
 
 CONTRACT = "body/1"
+
+
+def _valid_state(state: Any) -> bool:
+    """热路径只检查本体身份、控制和停止所需的状态，不依赖可选的 jsonschema。"""
+    if not isinstance(state, dict) or state.get("contract") != CONTRACT:
+        return False
+    lease, latch = state.get("lease"), state.get("latch")
+    if not isinstance(lease, dict) or not isinstance(latch, dict):
+        return False
+    remaining = lease.get("remaining_s")
+    return (
+        all(isinstance(state.get(k), str) and state[k] for k in ("robot_id", "boot", "epoch"))
+        and all(type(state.get(k)) is bool for k in ("owned", "ready", "motion_ready", "stopped"))
+        and all(isinstance(state.get(k), list) and all(isinstance(v, str) and v for v in state[k])
+                for k in ("issues", "blockers", "active_actions"))
+        and "ownership_reason" in state and isinstance(state["ownership_reason"], (str, type(None)))
+        and type(lease.get("held")) is bool and type(remaining) in (int, float) and 0 <= remaining < math.inf
+        and type(latch.get("latched")) is bool
+        and all(k in latch and isinstance(latch[k], (str, type(None))) for k in ("reason", "since"))
+    )
+
+
+def _same_body(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return a["robot_id"] == b["robot_id"] and a["boot"] == b["boot"]
 
 
 @dataclass
@@ -46,7 +71,7 @@ class Body(Component):
         self.views: list[dict[str, Any]] = []  # 取图的视角（camera.views）：每次连上问一次，断开清空
         self.locates = True                    # 这台报不报位置（location.get）：回过 unsupported 就不再问，重连后重新问
         self.epoch: str | None = None          # 自己持有的租约的 epoch
-        self.link = "down"  # down / up / unknown（续租连续失败）
+        self.link = "down"  # 主连接状态。停止连接重连时保留主连接供取消和急停，禁止新动作。
         self.listeners: list[Callable[[str], None]] = []  # "capabilities" / "state" / "link" / "views"
         self.action_listeners: list[Callable[[str, dict[str, Any]], None]] = []  # action.state / action.end
         self.main: Connection | None = None
@@ -69,13 +94,19 @@ class Body(Component):
         await self._close()
 
     async def _close(self) -> None:
+        tasks = list(self._runners)
         if self._renewer is not None:
-            self._renewer.cancel()
+            tasks.append(self._renewer)
             self._renewer = None
         for conn in (self.main, self.stopper):
             if conn is not None:
                 conn.writer.close()
         self.main = self.stopper = None
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._acquiring = False
+        self.epoch = None
 
     async def _maintain(self) -> None:
         while True:
@@ -85,10 +116,7 @@ class Body(Component):
                 log.warning("本体主连接断开")
             except (OSError, asyncio.TimeoutError) as e:
                 log.info("连不上本体 %s：%s", self.config.socket, e)
-            except _ContractMismatch as e:
-                log.error("%s", e)
             await self._close()
-            self.epoch = None
             self.views = []
             self.locates = True
             self._set_link("down")
@@ -101,48 +129,70 @@ class Body(Component):
             waits = [asyncio.ensure_future(self.main.closed.wait())]
             if stopper is not None:
                 waits.append(asyncio.ensure_future(stopper.closed.wait()))
-            done, pending = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
-            for w in pending:
-                w.cancel()
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in waits:
+                    w.cancel()
             if self.main.closed.is_set():
                 return
             log.warning("本体停止连接断开，重开")
             self.stopper = None
+            self._notify("state")
             while self.stopper is None and not self.main.closed.is_set():
                 try:
-                    self.stopper = await self._open(None, asyncio.get_running_loop().create_future())
+                    self.stopper = await self._open(stop=True)
+                    self._notify("state")
+                    self._maybe_acquire()
                 except OSError as e:
                     log.warning("重开停止连接失败：%s", e)
                     await asyncio.sleep(self.config.reconnect_s)
 
-    async def _open(self, on_event: Any, hello: asyncio.Future[dict[str, Any]]) -> Connection:
+    async def _open(self, *, stop: bool) -> Connection:
         reader, writer = await asyncio.open_unix_connection(self.config.socket, limit=MAX_LINE + 1)
+        hello = asyncio.Event()
 
         async def on_hello(data: dict[str, Any]) -> None:
-            if not hello.done():
-                hello.set_result(data)
+            state, caps = data.get("state"), data.get("capabilities")
+            if data.get("contract") != CONTRACT or not _valid_state(state) or not isinstance(caps, list):
+                log.error("本体 hello 缺少有效的 body/1 契约、状态或能力列表，断开连接")
+                raise ConnectionError
+            if stop:
+                if not _same_body(state, self.state):
+                    log.error("停止连接的 robot_id 或 boot 与主连接不一致，断开连接")
+                    raise ConnectionError
+            else:
+                # 在收下一条事件前保存快照，不能用旧 hello 覆盖握手期间收到的状态变化。
+                self.state = state
+                self.capabilities = caps
+            hello.set()
 
-        conn = Connection(reader, writer, on_event=on_event, on_hello=on_hello, id_prefix="b")
+        conn = Connection(reader, writer, on_event=None if stop else self._on_event,
+                          on_hello=on_hello, id_prefix="b")
         task = asyncio.create_task(conn.run())
-        self._runners.add(task)  # 留引用，免得被回收
+        task.add_done_callback(lambda _: hello.set())  # 握手前断开也要唤醒等待方
+        self._runners.add(task)
         task.add_done_callback(self._runners.discard)
-        return conn
+        try:
+            async with asyncio.timeout(self.config.cmd_timeout_s):
+                await hello.wait()
+            if conn.closed.is_set():
+                raise ConnectionError("本体握手失败")
+            return conn
+        except (OSError, asyncio.CancelledError):
+            writer.close()
+            task.cancel()
+            raise
 
     async def _connect(self) -> None:
-        loop = asyncio.get_running_loop()
-        hello: asyncio.Future[dict[str, Any]] = loop.create_future()
-        self.main = await self._open(self._on_event, hello)
-        async with asyncio.timeout(self.config.cmd_timeout_s):
-            data = await hello
-        contract = str(data.get("contract", ""))
-        if contract.split(".")[0] != CONTRACT:  # 只查主版本
-            raise _ContractMismatch(f"本体说的契约是 {contract!r}，大脑只认 {CONTRACT}，断开")
-        stop_hello: asyncio.Future[dict[str, Any]] = loop.create_future()
-        self.stopper = await self._open(None, stop_hello)
-        self._set_link("up")
-        self.capabilities = list(data.get("capabilities") or [])
+        self.main = await self._open(stop=False)
+        self.stopper = await self._open(stop=True)
+        if self.main.closed.is_set():
+            raise ConnectionError("等待停止连接期间主连接已断开")
         self._notify("capabilities")
-        self._update_state(data.get("state") or {})
+        self._set_link("up")
+        self._notify("state")
+        self._maybe_acquire()
         task = asyncio.create_task(self._ask_views(self.main))
         self._runners.add(task)
         task.add_done_callback(self._runners.discard)
@@ -174,6 +224,9 @@ class Body(Component):
                 fn(name, data)
 
     def _update_state(self, state: dict[str, Any]) -> None:
+        if not _valid_state(state) or not _same_body(state, self.state):
+            log.error("本体状态无效或设备身份变化，重新握手")
+            raise ConnectionError
         self.state = state
         if self.epoch is not None and state.get("epoch") != self.epoch:
             log.info("本体 epoch 变了（%s → %s），租约作废", self.epoch, state.get("epoch"))
@@ -195,10 +248,13 @@ class Body(Component):
 
     # ---- 租约 ----
 
+    def _connected(self) -> bool:
+        return all(c is not None and not c.closed.is_set() and not c.writer.is_closing()
+                   for c in (self.main, self.stopper))
+
     def _maybe_acquire(self) -> None:
-        latch = self.state.get("latch") or {}
-        if (self.epoch is None and not self._acquiring and self.main is not None and not latch.get("latched")
-                and self.state.get("owned", True)):
+        if (self.epoch is None and not self._acquiring and self._connected()
+                and self.state["latch"]["latched"] is False and self.state["owned"] is True):
             self._acquiring = True
             task = asyncio.create_task(self._acquire())
             self._runners.add(task)
@@ -207,10 +263,15 @@ class Body(Component):
     async def _acquire(self) -> None:
         try:
             conn = self.main
-            if conn is None:
+            if conn is None or not self._connected():
                 return
             data = await conn.cmd("lease.acquire", {}, self.config.cmd_timeout_s)
-            self.epoch, self._ttl = str(data["epoch"]), float(data.get("ttl_s") or 2.0)
+            epoch, ttl = (data.get("epoch"), data.get("ttl_s")) if isinstance(data, dict) else (None, None)
+            if not (isinstance(epoch, str) and epoch and type(ttl) in (int, float) and 0 < ttl < math.inf):
+                log.error("租约回复缺少有效的 epoch 或 ttl_s，断开连接")
+                conn.writer.close()
+                return
+            self.epoch, self._ttl = epoch, ttl
             log.info("拿到租约 epoch=%s ttl=%.1fs", self.epoch, self._ttl)
             if self._renewer is not None:
                 self._renewer.cancel()
@@ -252,22 +313,25 @@ class Body(Component):
 
     def blockers(self) -> list[str]:
         """现在不能提交运动动作的原因，空表示可以。"""
-        if self.main is None or self.link == "down":
+        if self.main is None or self.main.closed.is_set() or self.link == "down":
             return [Blocker(LINK, "本体没有连上")]
+        if not self._connected():
+            return [Blocker(LINK, "本体停止连接尚未就绪")]
         if self.link == "unknown":
             return [Blocker(LINK, "和本体的连接状况未知（续租没有回复）")]
         latch = self.state.get("latch") or {}
-        if latch.get("latched"):
+        if latch.get("latched") is not False:
             return [Blocker(LATCH, f"急停锁存中（{latch.get('reason') or '原因未知'}），要操作员解锁")]
-        if not self.state.get("ready", True):
+        if self.state.get("ready") is not True:
             # 身体不健康排在控制权前面（runtime 的 blockers 也是先根因）：真机上 go2 节点没起时，
             # 控制权同时报 not_handed_over，念成"控制权还没交给我"会让人去拨遥控
             return [Blocker(READY, str(b)) for b in self.state.get("issues") or []] or [Blocker(READY, "身体不健康")]
-        if not self.state.get("owned", True):
+        if self.state.get("owned") is not True:
             return [Blocker(OWNER, f"控制权不在大脑（{self.state.get('ownership_reason') or '例如遥控接管'}）")]
-        if self.epoch is None:
+        lease = self.state.get("lease") or {}
+        if self.epoch is None or self.state.get("epoch") != self.epoch or lease.get("held") is not True:
             return [Blocker(READY, "还没拿到租约")]
-        if not self.state.get("motion_ready", True):
+        if self.state.get("motion_ready") is not True:
             return [Blocker(READY, str(b)) for b in self.state.get("blockers") or []] or [
                 Blocker(READY, "身体现在不能动")
             ]
@@ -276,7 +340,7 @@ class Body(Component):
     async def submit(self, action_key: str, capability_id: str, args: dict[str, Any]) -> dict[str, Any]:
         """提交动作。拒绝抛 RemoteError，结果未知抛 Unknown（信封的三种结果）。"""
         conn = self.main
-        if conn is None or conn.closed.is_set():
+        if conn is None or not self._connected() or self.link != "up":
             raise RemoteError(Reply.error("unavailable", "本体没有连上"))  # 没发出去：是拒绝，不是结果未知
         if self.epoch is None:
             raise RemoteError(Reply.error("not_lease_holder", "还没拿到租约"))
@@ -298,7 +362,8 @@ class Body(Component):
             async with asyncio.timeout(timeout_s):
                 while True:
                     status = await conn.cmd("status", {}, self.config.cmd_timeout_s)
-                    if (self.main is not conn or self.link != "up" or self.epoch != epoch
+                    if (not _valid_state(status) or not _same_body(status, self.state)
+                            or self.main is not conn or self.link != "up" or self.epoch != epoch
                             or status.get("epoch") != epoch or status.get("owned") is not True
                             or (status.get("lease") or {}).get("held") is not True):
                         return False
@@ -355,7 +420,3 @@ class Body(Component):
                 log.error("经%s发 stop 没有回复：%s", "停止连接" if conn is self.stopper else "主连接", e)
                 last = e
         raise Unknown(f"stop 没有回复：{last}")
-
-
-class _ContractMismatch(Exception):
-    pass

@@ -78,6 +78,7 @@ class Connection:
         self._ids = (f"{id_prefix}-{n}" for n in itertools.count(1))
         self._pending: dict[str, asyncio.Future[Reply]] = {}
         self._seq = 0
+        self._received_seq: int | None = None  # 对端的序号独立于本端，每条连接从 hello 重新同步
         self._handling: set[asyncio.Task[None]] = set()  # 留引用，免得处理到一半被回收
         self.closed = asyncio.Event()
         self.stamp_ns: int | None = None  # 正在处理的 hello / 事件的 stamp_ns（对方的单调时钟），回调里读
@@ -161,6 +162,21 @@ class Connection:
 
     async def _dispatch(self, msg: dict[str, Any]) -> None:
         kind = msg.get("type")
+        if self.on_hello is not None and self._received_seq is None and kind != "hello":
+            log.warning("握手前收到 %r，断开连接", kind)
+            raise ConnectionError
+        if kind in ("hello", "event"):
+            seq = msg.get("seq")
+            if kind == "hello":
+                data = msg.get("data")
+                valid = (self._received_seq is None and type(seq) is int and seq >= 0
+                         and isinstance(data, dict) and type(data.get("protocol")) is int and data["protocol"] == 1)
+            else:
+                valid = type(seq) is int and seq == (self._received_seq or 0) + 1
+            if not valid or type(msg.get("v")) is not int or msg["v"] != 1:
+                log.warning("信封版本或序号异常，断开连接（%s，上一序号 %s，收到 %r）", kind, self._received_seq, seq)
+                raise ConnectionError
+            self._received_seq = seq
         if kind == "reply":
             fut = self._pending.get(msg.get("id", ""))
             if fut is not None and not fut.done():

@@ -30,6 +30,51 @@ class EnvelopeCase(unittest.IsolatedAsyncioTestCase):
         self.server.close()
 
 
+class SequenceTest(EnvelopeCase):
+    async def test_each_connection_checks_its_own_hello_and_event_numbers(self):
+        for bad in (44, 42, 0, None, True, 43.0, "43"):
+            with self.subTest(bad=bad):
+                events = []
+
+                async def hello(data):
+                    events.append("hello")
+
+                async def event(name, data):
+                    events.append(name)
+
+                reader, writer = await asyncio.open_unix_connection(self.path)
+                peer = await self.accepted.get()
+                conn = Connection(reader, writer, on_hello=hello, on_event=event)
+                peer._seq = 41
+                await peer.hello({})
+                await peer.event("first", {})
+                await peer._write({"v": 1, "type": "event", "seq": bad, "name": "bad", "data": {}})
+                await peer.event("after", {})
+                await asyncio.wait_for(conn.run(), 1)
+                self.assertEqual(events, ["hello", "first"])
+                await asyncio.wait_for(peer.closed.wait(), 1)
+
+    async def test_client_rejects_events_before_hello_and_cannot_reset_seq_in_place(self):
+        for repeat in (False, True):
+            events = []
+
+            async def hello(data):
+                events.append("hello")
+
+            async def event(name, data):
+                events.append(name)
+
+            reader, writer = await asyncio.open_unix_connection(self.path)
+            peer = await self.accepted.get()
+            if repeat:
+                await peer.hello({})
+                await peer.hello({})
+            await peer.event("unexpected", {})
+            conn = Connection(reader, writer, on_hello=hello, on_event=event)
+            await asyncio.wait_for(conn.run(), 1)
+            self.assertEqual(events, ["hello"] if repeat else [])
+
+
 class BacklogTest(EnvelopeCase):
     async def test_slow_reader_is_cut_without_blocking(self):
         _, writer = await asyncio.open_unix_connection(self.path)  # 连上就不读了
