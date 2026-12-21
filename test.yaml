@@ -1,82 +1,17 @@
-module: application/native/omni_agent
-
 tests:
-  - name: omni-agent-wake-config-contract
-    description: Verifies configurable wake phrases, ASR prefix stripping, and legacy config compatibility.
+  - name: omni-agent-host
+    description: Exercise omni_agent without a robot or model service.
     category: functional
     scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
+    timeout_s: 360
+    workdir: module
     command: |
-      bash application/native/omni_agent/tests/test_wake_config_contract.sh
-
-  - name: omni-agent-echo-null
-    description: Verifies the KWS loudspeaker null attenuates playback, keeps the talker, and relearns after the speaker moves.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_echo_null.sh
-
-  - name: omni-agent-tool-speech
-    description: Verifies listed MCP tools wait until the pre-tool line has played, with fallback line, barge-in skip, and parsing of mcp.json pre_tool_speech and llm.json extra_body.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_tool_speech.sh
-
-  - name: omni-agent-info-mcp
-    description: Verifies the time/weather MCP server against a fake Open-Meteo - handshake and version fallback, tools/list, get_time format, default city without geocoding, other cities via geocoding, cache, unknown city, unreachable service, malformed data that is not cached, and unexpected errors that fail one call without stopping the server.
-    category: functional
-    scopes: [pr]
-    timeout_s: 60
-    workdir: sdk
-    command: |
-      python3 application/native/omni_agent/tests/test_info_mcp.py
-
-  - name: omni-agent-daemon-config
-    description: Verifies daemon config parsing for asr.provider and llm.startup_timeout - default template values, valid values parsed and shown in the merged config, unknown provider names and non-positive timeouts rejected.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_daemon_config.sh
-  - name: omni-agent-voice-bus
-    description: Verifies the local voice bus protocol, ordered fan-out, slow-client disconnect, and socket-path safety.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_voice_bus.sh
-
-  - name: omni-agent-peak-limiter
-    description: Verifies the playback peak limiter keeps peaks under the ceiling, leaves quiet audio untouched, and ramps its gain.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_peak_limiter.sh
-
-  - name: omni-agent-byte-slip-detector
-    description: Verifies the capture byte-slip check stays quiet on clean audio (quiet, speech, playback, clipping, silence) and reports a stream that slipped one byte within 1.5 s.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_byte_slip_detector.sh
-
-  - name: omni-agent-speech-split
-    description: Verifies say text is split into clauses for streaming TTS without breaking numbers like 0.5, 1,000 and 10:30.
-    category: functional
-    scopes: [pr]
-    timeout_s: 120
-    workdir: sdk
-    command: |
-      bash application/native/omni_agent/tests/test_speech_split.sh
+      set -eu
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      python3 -m venv "$work/venv"
+      export PATH="$work/venv/bin:$PATH"
+      python3 -I -S examples/demo.py
+      python3 -m pip install '.[vision,conformance]'
+      PYTHONPATH=robot_brain/src python3 -m unittest discover -s robot_brain/tests
+      OMNI_AGENT_TEST_INSTALLED=1 PYTHONPATH=deploy:robot_brain/src python3 -m unittest discover -s deploy/tests

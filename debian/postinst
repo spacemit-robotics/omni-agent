@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ]; then
+    getent group omni-agent >/dev/null || addgroup --system omni-agent
+    getent passwd omni-agent >/dev/null || adduser --system --ingroup omni-agent \
+        --home /var/lib/omni-agent --no-create-home omni-agent
+    install -d -m 0750 -o root -g omni-agent /etc/omni-agent
+    install -d -m 0750 -o omni-agent -g omni-agent /var/lib/omni-agent
+fi
+
+#DEBHELPER#

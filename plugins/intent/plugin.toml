@@ -1,0 +1,4 @@
+kind = "judge"
+options = ["model_dir", "model_id", "engine", "threads", "pad_multiple"]
+paths = ["model_dir"]
+required = ["model_dir"]

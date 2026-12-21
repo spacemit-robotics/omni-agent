@@ -1,0 +1,26 @@
+# Text control with a planner. Adapt the socket, permissions, stop source and model to your site.
+interaction = "text"
+stop_sources = ["estop"]
+
+[robot]
+name = "小舟"
+body = "室内移动机器人"
+persona = "用中文简短回答。只使用本体实际提供的能力。"
+
+[runtime]
+socket = "/run/visitor-robot/body.sock"
+# group = "visitor-robot"  # group allowed to traverse the socket directory and connect to body.sock
+
+# Direct commands only. These labels do not restrict what the planner can propose.
+[core.fast.judge_labels]
+stop = "停下"
+none = "以上都不是"
+"body:move" = "往前走"
+
+# Use your model server's OpenAI-compatible endpoint, model ID and actual context window.
+# Set LLM_API_KEY in the development shell or /etc/omni-agent/secrets.env (root, 0600) for deb.
+[planner.model]
+base_url = "http://127.0.0.1:8080/v1"
+model = "your-model"
+context_window = 65536
+api_key_env = "LLM_API_KEY"

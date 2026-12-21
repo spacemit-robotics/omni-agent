@@ -1,0 +1,2 @@
+kind = "voice"
+socket = "/run/voicekit/voice.sock"

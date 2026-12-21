@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "信封 v1（感官契约、本体契约、判断服务契约、大脑核心与慢脑共用）",
+  "description": "本机 Unix 域套接字每行一条 JSON 消息。未知字段忽略，所以不设 additionalProperties: false。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/hello"
+    },
+    {
+      "$ref": "#/$defs/event"
+    },
+    {
+      "$ref": "#/$defs/cmd"
+    },
+    {
+      "$ref": "#/$defs/reply"
+    }
+  ],
+  "$defs": {
+    "hello": {
+      "type": "object",
+      "required": [
+        "v",
+        "type",
+        "seq",
+        "stamp_ns",
+        "clock_domain",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "此前最后一个事件的序号"
+        },
+        "stamp_ns": {
+          "type": "integer"
+        },
+        "clock_domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "type": "object",
+          "required": [
+            "protocol",
+            "state"
+          ],
+          "properties": {
+            "protocol": {
+              "const": 1
+            },
+            "state": {
+              "type": "object",
+              "description": "当前状态快照，内容同各感官的 status"
+            }
+          }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "v",
+        "type",
+        "name",
+        "seq",
+        "stamp_ns",
+        "clock_domain",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "event"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stamp_ns": {
+          "type": "integer"
+        },
+        "clock_domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    },
+    "cmd": {
+      "type": "object",
+      "required": [
+        "v",
+        "type",
+        "id",
+        "name"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "cmd"
+        },
+        "id": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object"
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "required": [
+        "v",
+        "type",
+        "id",
+        "ok",
+        "code"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "成功为 ok；通用码 bad_request、busy、not_ready、unsupported、internal；各契约另列专用码"
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    },
+    "ref": {
+      "description": "大块数据的引用。共享内存引用待定。",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "const": "file"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "url"
+          ],
+          "properties": {
+            "kind": {
+              "const": "url"
+            },
+            "url": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

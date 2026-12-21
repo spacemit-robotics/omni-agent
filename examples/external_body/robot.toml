@@ -1,0 +1,31 @@
+# VoiceKit + an independently managed body/1 service. Verify the actual hardware stop before use.
+stop_sources = ["estop"]
+
+[robot]
+name = "小舟"
+body = "室内移动机器人"
+persona = "负责为来访者引路。"
+max_reply_sentences = 3
+max_reply_chars = 80
+
+[runtime]
+socket = "/run/visitor-robot/body.sock"
+# group = "visitor-robot"  # only if the socket requires a supplementary group
+
+[plugins.voice]
+provider = "voicekit"
+# group = "voicekit"  # enable for the shared voice.sock in VoiceKit's robot.json
+
+[core.fast.judge_labels]
+# Use body:<capability_id> from hello, not the standard_id. Remove actions not approved for direct use.
+stop = "停下"
+none = "以上都不是"
+"body:move" = "往前走"
+"body:turn" = "原地转身"
+
+[core.vision]
+default_view = "front"
+look_near_m = 1.5
+look_near_poll_s = 0.2
+
+# Optional planner: append the [planner.model] section from planner.toml and configure LLM_API_KEY.

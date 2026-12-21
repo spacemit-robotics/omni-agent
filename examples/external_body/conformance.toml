@@ -1,0 +1,24 @@
+# For the simulator only. Run in a private temporary directory alongside conformance_target.py.
+socket = "body.sock"
+test_socket = "test.sock"
+
+[expect]
+total = 33
+skip = []
+na = []
+
+[process]
+start = ["python3", "conformance_target.py", "--socket", "body.sock", "--test-socket", "test.sock",
+         "--state", "latch.json", "--ttl", "1", "--operator-socket", "op.sock", "--nodes", "some"]
+reset = ["python3", "conformance_target.py", "--state", "latch.json", "--reset"]
+ready_timeout_s = 10
+
+[limits]
+stop_receipt_s = 1.5
+settle_s = 0.3
+lease_margin_s = 0.6
+backlog_mb = 1
+
+[actions]
+short = { capability_id = "sit" }
+long = { capability_id = "move", args = { direction = "forward", distance_m = 2.0 } }

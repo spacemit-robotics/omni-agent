@@ -1,0 +1,16 @@
+# Verify the independent hardware stop before using a real robot. Use "remote" for a physical remote.
+interaction = "text"
+stop_sources = ["estop"]
+
+[robot]
+name = "小舟"
+
+# Allow only this capability on the fast path. Match "move" to the ID in body/1 hello.
+[core.fast.judge_labels]
+stop = "停下"
+none = "以上都不是"
+"body:move" = "往前走"
+
+[runtime]
+socket = "/run/visitor-robot/body.sock"
+# group = "visitor-robot"  # for a service account that needs access to the socket and its directory

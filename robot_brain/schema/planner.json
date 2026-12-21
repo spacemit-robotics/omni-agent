@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "慢脑协议 planner/1",
+  "description": "brain-core 和 brain-planner 之间的消息：hello 的 state、各指令的 args、回复 data 和事件 data。信封见 ../../contracts/envelope/envelope.json，语义见 ../../docs/architecture/README.md。慢脑是服务端，核心连它。robot_brain 内部协议，不进 contracts。未知字段忽略，所以不设 additionalProperties: false。",
+  "$defs": {
+    "name": {"type": "string", "minLength": 1},
+    "round": {
+      "type": "object",
+      "required": ["task_id", "plan_id"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/name"},
+        "plan_id": {"$ref": "#/$defs/name", "description": "规划轮次；同一任务每次规划或重新规划都换新的"}
+      }
+    },
+    "call": {
+      "allOf": [{"$ref": "#/$defs/round"}],
+      "required": ["call_id"],
+      "properties": {"call_id": {"$ref": "#/$defs/name", "description": "模型这次工具调用的 id，结果和通知用它对应"}}
+    },
+    "ref": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["file", "url"]},
+        "path": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "description": "信封的引用对象"
+    },
+    "utterance": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": {"type": "string"},
+        "speaker": {"type": "string", "description": "声纹身份，空 = 未识别"},
+        "wake_id": {"type": "string"}
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "description": "运行时快照；慢脑整份替换上一份，只在变化时放进上下文",
+      "properties": {
+        "state": {"type": "object", "description": "机器人状态摘要（能不能动和原因、姿势）"},
+        "eyes": {"type": "object", "description": "能不能看：can_see 和现有的视角"},
+        "location": {
+          "type": "object",
+          "description": "现在在哪：known 和到各个地名的直线距离（近的在前），或者不知道的原因；只有地名和距离，没有坐标。和 time 一样每次都变，不算快照变化、不记进快照，慢脑写在每轮输入的开头",
+          "required": ["known"],
+          "properties": {
+            "known": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "places": {"type": "array", "items": {"type": "object", "required": ["place", "distance_m"], "properties": {"place": {"type": "string"}, "distance_m": {"type": "number", "minimum": 0}}}}
+          }
+        },
+        "task": {"type": "object", "description": "当前或被打断的任务（来自 tasks）"},
+        "capabilities": {"type": "array", "items": {"type": "object"}, "description": "能力目录快照（能力描述符）"},
+        "time": {"type": "string", "description": "RFC 3339 墙钟时间；每次都变，不算快照变化、不记进快照，慢脑写在每轮输入的开头"}
+      }
+    },
+    "phase": {"enum": ["idle", "thinking", "waiting"], "description": "主循环所处阶段：空闲 / 在调模型 / 在等动作结果、确认或回答"},
+    "state": {
+      "type": "object",
+      "required": ["protocol", "ready", "model", "phase", "summarizing"],
+      "properties": {
+        "protocol": {"type": "string", "pattern": "^planner/[0-9]+$"},
+        "ready": {"type": "boolean"},
+        "model": {"$ref": "#/$defs/name"},
+        "phase": {"$ref": "#/$defs/phase"},
+        "summarizing": {"type": "boolean", "description": "后台摘要是否在进行；不阻塞主循环，所以不是一个阶段"},
+        "round": {"anyOf": [{"$ref": "#/$defs/round"}, {"type": "null"}], "description": "当前进行中的一轮，没有为 null"},
+        "context_tokens": {"type": "integer", "minimum": 0}
+      }
+    },
+
+    "args": {
+      "plan": {
+        "allOf": [{"$ref": "#/$defs/round"}],
+        "required": ["source", "snapshot"],
+        "properties": {
+          "source": {"enum": ["user", "trigger", "operator", "resume"]},
+          "utterance": {"anyOf": [{"$ref": "#/$defs/utterance"}, {"type": "null"}]},
+          "snapshot": {"$ref": "#/$defs/snapshot"},
+          "events": {
+            "type": "array",
+            "description": "上次规划之后核心这边发生、慢脑会话里没有的事，按时间顺序（例如快脑执行的动作和结果、触发的条件任务）",
+            "items": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": {
+                "kind": {"enum": ["action", "trigger", "operator", "other"]},
+                "time": {"type": "string", "description": "RFC 3339 墙钟时间"},
+                "source": {"enum": ["fast", "trigger", "operator"], "description": "谁发起的"},
+                "capability_id": {"$ref": "#/$defs/name"},
+                "args": {"type": "object"},
+                "action_key": {"$ref": "#/$defs/name"},
+                "state": {"enum": ["succeeded", "failed", "canceled"]},
+                "verdict": {"enum": ["verified", "unverified", "contradicted", "failed"]},
+                "utterance": {"$ref": "#/$defs/utterance", "description": "引发这件事的原话"},
+                "message": {"type": "string"}
+              }
+            }
+          },
+          "memory": {"type": "array", "items": {"type": "object"}, "description": "记忆摘录"},
+          "frames": {"type": "array", "items": {"$ref": "#/$defs/ref"}, "description": "画面引用"}
+        },
+        "description": "开新一轮；有进行中的旧一轮时，慢脑先中止它"
+      },
+      "cancel": {"$ref": "#/$defs/round"},
+      "status": {"type": "object"},
+      "notify": {
+        "allOf": [{"$ref": "#/$defs/round"}],
+        "required": ["kind", "data"],
+        "properties": {
+          "kind": {"enum": ["step.end", "step.review", "answer", "confirmation", "snapshot"], "description": "data 的结构按 kind 见 notify_data"},
+          "data": {"type": "object"}
+        }
+      },
+
+      "propose": {
+        "allOf": [{"$ref": "#/$defs/call"}],
+        "required": ["steps"],
+        "properties": {
+          "steps": {
+            "type": "array", "minItems": 1, "maxItems": 6,
+            "description": "按顺序执行的步骤（一步或一小段）。核心提交前逐步检查，任何一步不过整段拒绝；某一步没成功就不做后面的",
+            "items": {
+              "type": "object",
+              "required": ["capability_id", "args"],
+              "properties": {
+                "capability_id": {"$ref": "#/$defs/name", "description": "能力目录里带前缀的 id，例如 body:move_relative"},
+                "args": {"type": "object"},
+                "announce": {"type": "string", "description": "开始这一步时说给用户听；核心在提交这一步时说出来"},
+                "look": {"type": "boolean", "description": "这一步做成以后核心替慢脑朝前看一眼，画面附在这一步的 step.end 里"},
+                "look_near": {"type": "string", "description": "这一步的路上走到离这个地名 1 m 以内时核心替慢脑朝前看一眼，不停，画面附在这一步的 step.end 里（补充第 11 条）"}
+              }
+            }
+          },
+          "review_after_s": {"type": "number", "exclusiveMinimum": 0, "description": "动作还在执行时，多久后推一次 step.review（从这一段开始算，针对正在执行的那一步）"}
+        }
+      },
+      "query": {
+        "allOf": [{"$ref": "#/$defs/call"}],
+        "required": ["kind", "args"],
+        "properties": {
+          "kind": {"enum": ["memory", "eyes", "action"]},
+          "args": {"type": "object"}
+        }
+      },
+      "trigger": {
+        "allOf": [{"$ref": "#/$defs/call"}],
+        "required": ["condition", "actions"],
+        "properties": {
+          "condition": {"type": "object"},
+          "actions": {"type": "array", "minItems": 1, "items": {"type": "object"}}
+        }
+      },
+      "done": {
+        "allOf": [{"$ref": "#/$defs/call"}],
+        "required": ["outcome", "steps"],
+        "properties": {
+          "outcome": {"enum": ["succeeded", "failed", "abandoned"]},
+          "steps": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "所依据的动作 key；做过动作的任务至少列一个"},
+          "reply": {"type": "string", "minLength": 1, "description": "说给用户听的结果；核心接受 done 后说出来，拒绝就不说。模型在同一步已经说过话、或慢脑代发的 done 不带"},
+          "summary": {"type": "string", "description": "给系统记录的结论，不说给用户"},
+          "resume": {"type": "boolean", "description": "有挂起的任务、这句话只是让它接着做或给它加要求：核心说完 reply 就恢复挂起的任务，不问用户"}
+        }
+      }
+    },
+
+    "notify_data": {
+      "step.end": {
+        "type": "object",
+        "required": ["call_id", "action_key", "state", "code"],
+        "properties": {
+          "call_id": {"$ref": "#/$defs/name"},
+          "action_key": {"$ref": "#/$defs/name"},
+          "state": {"enum": ["succeeded", "failed", "canceled"]},
+          "code": {"$ref": "#/$defs/name", "description": "一段里某一步没成功时，后面没执行的步骤以 state=canceled、code=sequence_aborted 结束"},
+          "verdict": {"enum": ["verified", "unverified", "contradicted", "failed"], "description": "执行器核验的结论"},
+          "effects": {"type": "array", "items": {"type": "object"}, "description": "本体契约 action.end 的 result.effects"},
+          "output": {"type": "object"},
+          "message": {"type": "string"}
+        }
+      },
+      "step.review": {
+        "type": "object",
+        "required": ["call_id", "action_key", "elapsed_s"],
+        "properties": {
+          "call_id": {"$ref": "#/$defs/name"},
+          "action_key": {"$ref": "#/$defs/name"},
+          "elapsed_s": {"type": "number", "minimum": 0},
+          "progress": {"type": "object"},
+          "frames": {"type": "array", "items": {"$ref": "#/$defs/ref"}}
+        }
+      },
+      "answer": {
+        "type": "object",
+        "required": ["utterance"],
+        "properties": {
+          "call_id": {"$ref": "#/$defs/name", "description": "对应的 ask"},
+          "utterance": {"$ref": "#/$defs/utterance"}
+        }
+      },
+      "confirmation": {
+        "type": "object",
+        "required": ["call_id", "approved"],
+        "properties": {
+          "call_id": {"$ref": "#/$defs/name"},
+          "approved": {"type": "boolean"},
+          "action_keys": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "同意且已提交时有，每步一个，顺序同 steps"}
+        }
+      },
+      "snapshot": {"$ref": "#/$defs/snapshot"}
+    },
+
+    "reply_data": {
+      "plan": {"type": "object"},
+      "cancel": {"type": "object"},
+      "status": {"$ref": "#/$defs/state"},
+      "notify": {"type": "object"},
+      "propose": {
+        "type": "object",
+        "required": ["decision"],
+        "properties": {
+          "decision": {"enum": ["accepted", "confirm"], "description": "accepted：已提交；confirm：要用户确认（一段里有需要确认的步骤时整段确认一次），结果之后用 confirmation 通知"},
+          "action_keys": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "每步一个，顺序同 steps"}
+        },
+        "if": {"properties": {"decision": {"const": "accepted"}}, "required": ["decision"]},
+        "then": {"required": ["action_keys"]}
+      },
+      "query": {
+        "type": "object",
+        "required": ["result"],
+        "properties": {
+          "result": {},
+          "frames": {"type": "array", "items": {"$ref": "#/$defs/ref"}}
+        }
+      },
+      "trigger": {"type": "object", "required": ["trigger_id"], "properties": {"trigger_id": {"$ref": "#/$defs/name"}}},
+      "done": {"type": "object", "required": ["status"], "properties": {"status": {"enum": ["completed", "completed_unverified", "failed", "abandoned"]}}}
+    },
+
+    "codes": {
+      "description": "专用错误码（ok=false，没有执行）；通用码见信封（慢脑自己的运动动作还在执行时又提议运动，回通用码 busy）。stale_plan 双向都用：核心回慢脑过时的指令，慢脑回核心过时的 notify",
+      "enum": ["stale_plan", "denied", "unknown_capability", "invalid_args", "unavailable", "budget_exceeded", "done_rejected"]
+    },
+
+    "event_data": {
+      "say": {
+        "allOf": [{"$ref": "#/$defs/round"}],
+        "required": ["text"],
+        "properties": {
+          "text": {"type": "string", "minLength": 1},
+          "interim": {"type": "boolean", "description": "这一轮还没结束时说的话（例如「我这就去」）"}
+        }
+      },
+      "ask": {
+        "allOf": [{"$ref": "#/$defs/call"}],
+        "required": ["question"],
+        "properties": {"question": {"type": "string", "minLength": 1}}
+      },
+      "state.changed": {"$ref": "#/$defs/state"}
+    }
+  }
+}
