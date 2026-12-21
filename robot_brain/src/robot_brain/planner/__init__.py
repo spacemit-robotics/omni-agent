@@ -1,4 +1,4 @@
-"""brain-planner 进程：慢脑，只提议，不碰机器人。见 ADR-0004「慢脑接口」、ADR-0007。
+"""brain-planner 进程：慢脑，只提议，不碰机器人。
 
 进程入口在 __main__.py；核心一侧连慢脑的客户端在 link.py。
 组成：会话日志（log）→ 上下文（context）→ 压缩（compaction）→ 工具循环（harness）→ 服务端（server）；

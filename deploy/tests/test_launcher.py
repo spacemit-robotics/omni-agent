@@ -335,7 +335,7 @@ class PlanTest(Base):
         core = p.procs["core"].config
         self.assertEqual((core["body_socket"], core["planner_socket"], core["voice_socket"]),
                          (f"{run}/body.sock", f"{run}/planner.sock", "/run/voicekit/voice.sock"))
-        self.assertEqual(core["state_dir"], f"{self.paths.state}/core")      # 记忆库在这里（ADR-0008）
+        self.assertEqual(core["state_dir"], f"{self.paths.state}/core")      # 记忆库在这里
         self.assertNotIn("judge_socket", core["fast"])
         self.assertEqual(p.procs["core"].groups, [MY_GROUP])
         planner = p.procs["planner"].config

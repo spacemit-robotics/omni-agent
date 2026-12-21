@@ -1,11 +1,11 @@
-"""仲裁器：唤醒即停、抢占、对话挂起与恢复。见 ADR-0004「仲裁器」。
+"""仲裁器：唤醒即停、抢占、对话挂起与恢复。
 
 单线程的事件循环：从收件箱一条条取消息处理，决策状态只在这里改，不加锁、可回放。
 处理一条消息时不等任何慢操作：提交动作、发给慢脑、取消确认都另起任务，结果再投回收件箱。
 
 一句话先问快脑，没把握交慢脑；慢脑的提议逐步检查后交执行器；确认、回答送回同一轮；
-done 按任务记录第 5 条定终态；慢脑沉默太久核心说兜底话（ADR-0004 仲裁器补充 2026-10-20）。
-听到的、说出去的记进记忆；慢脑会话里没有的事从任务记录取，随下一次 plan 带过去（ADR-0008）。
+done 由核心根据动作记录判定任务终态；慢脑沉默太久核心说兜底话。
+听到的、说出去的记进记忆；慢脑会话里没有的事从任务记录取，随下一次 plan 带过去。
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class Lines:
     stop_unpersisted: str = "已急停，但锁存还没确认写入，请操作员检查。"
     stop_failed: str = "我停不下来，请马上用遥控停下！"
     text_stop_failed: str = "无法确认已停下，请立即使用硬件急停或遥控停止！"
-    # 正在做的动作停不下来、要自己做完（本体对取消回 not_interruptible，ADR-0004 补充 2026-11-16）：没有急停、没有锁存，
+    # 正在做的动作停不下来、要自己做完（本体对取消回 not_interruptible）：没有急停、没有锁存，
     # 照实说。第一句是被唤醒词打断时说的，第二句是用户明说"停"时说的，第三句是这时又来了新的动作指令（等它做完再做）
     runs_on: str = "这个动作停不下来，等我做完。"
     stop_runs_on: str = "这个动作停不下来，要马上停请用遥控。"
@@ -73,13 +73,13 @@ class Lines:
     blocked_ready: str = "身体还没准备好"
     blocked_hearing: str = "我现在听不到唤醒词，没法随时叫停我"
     blocked_unresolved: str = "上一个动作还没确认做完"
-    ack: str = "好的。"          # 快脑直接执行后先说这一句（表达第 3 条）
+    ack: str = "好的。"          # 快脑直接执行后先说这一句
     stopped: str = "停下了。"     # 说话里的"停下 / 别动"之后回一句；停下本身不靠这句
-    resume: str = "刚才的事还没做完，要接着做吗？"  # 插进来的事做完，问要不要接着做挂起的任务（补充 2026-11-05）
-    ask_timeout: str = "没听到回答，这件事先不做了。"  # 慢脑问了问题没人答（补充 2026-12-15）；写成空串就不出声
+    resume: str = "刚才的事还没做完，要接着做吗？"  # 插进来的事做完，问要不要接着做挂起的任务
+    ask_timeout: str = "没听到回答，这件事先不做了。"  # 慢脑问了问题没人答；写成空串就不出声
 
 
-# 写在"动作结束"通知里给慢脑看的（不说给用户听）：这一步没成功，核心自动看了一眼（ADR-0004 眼睛查询的补充第 9 条）
+# 写在"动作结束"通知里给慢脑看的（不说给用户听）：这一步没成功，核心自动看了一眼
 LOOKED = "这个动作没成功，系统取了默认视角的画面，附在后面"
 LOOKED_ASKED = "这一步做成了，按你要的（look）取了默认视角的画面，附在后面"
 LOOK_MISSED = "这一步做成了，但你要的那一眼没取到画面：还要看的话用 query kind=eyes"
@@ -99,15 +99,15 @@ class VisionConfig:
 class ArbiterConfig:
     confirm_timeout_s: float = 15.0  # 确认问句的超时，不回答按否（限权一节）；从问句播完算起
     confirm_speech_max_s: float = 30.0  # 等问句播完最多再等这么久；嘴一直不停也照常超时
-    ask_timeout_s: float = 15.0      # 慢脑提问的超时：问句播完这么久没人开口就不等了（补充 2026-12-15）；0 = 一直等
+    ask_timeout_s: float = 15.0      # 慢脑提问的超时：问句播完这么久没人开口就不等了；0 = 一直等
     stall_after_s: float = 3.0       # 慢脑在想、这么久没出声就说兜底话（初值，实测后调）
     stall_again_s: float = 15.0      # 还没想好，再说第二句
     followup_s: float = 5.0          # 听的门：机器人说完这么久之内开口的话不用唤醒（初值同语音前端的命令窗口）
     wake_window_s: float = 5.0       # 听的门：唤醒后这么久之内开口、带这次 wake_id 的话算指令（初值同上）
     tick_s: float = 0.5
-    ack_fast: bool = True             # 快脑直接执行后先说一句固定短应答（表达第 3 条，deploy 可关）
+    ack_fast: bool = True             # 快脑直接执行后先说一句固定短应答（可通过配置关闭）
     # 运动动作没成功、又能看时，给慢脑的"动作结束"通知附一眼前方的画面；取图最多等这么久，等不到就不附。0 关掉。
-    # （ADR-0004 眼睛查询的补充第 9 条。导航在跑时一张约 0.05 s；runtime 自己开相机取的约 2 s）
+    # （导航在跑时一张约 0.05 s；runtime 自己开相机取的约 2 s）
     look_on_failure_s: float = 3.0
     vision: VisionConfig = field(default_factory=VisionConfig)
     lines: Lines = field(default_factory=Lines)
@@ -160,7 +160,7 @@ _YES = {
     "yes",
 }
 _NO = {"不", "不要", "别", "算了", "取消", "不用", "不行", "否", "不了", "先不要", "no"}
-# 短句的是 / 否（补充 2026-12-17）。以前认的是"四个字以内、肯定词打头就是是"，
+# 短句的是 / 否。以前认的是"四个字以内、肯定词打头就是是"，
 # "好像不行""嗯不要""可以吗""确认取消"都算成了
 # 是：确认运动和"要接着做吗"都走这里，算错了机器人就动。现在：
 # 是 = 一个肯定词打头，后面只能再跟语气词或肯定词（"好的好的""行吧""是的继续"）；"好了""行了"常是"够了"的意思，不算
@@ -169,12 +169,12 @@ _YES_SHORT = re.compile(r"(好|可以|行|是|嗯|确认|对|要)(的|啊|呀|�
 _NO_INSIDE = ("不要", "不行", "不用", "不去", "不做", "不了", "算了", "取消", "别去", "别做")
 # 是在问、不是回答："行不行""要不要""可以吗"
 _ASKING = re.compile(r"(.)不\1|[吗么]$")
-# 不等问、自己说要接着做挂起的任务（补充 2026-11-05 第 2 条）：只认这类短句，"继续往前走两米"是新指令
+# 不等问、自己说要接着做挂起的任务：只认这类短句，"继续往前走两米"是新指令
 _RESUME = re.compile(r"(请|那)?(继续|接着)(做|走|干|巡航|巡逻|刚才的(事|任务)?)?(吧|啊|呀|了)?")
 
 
 def parse_yes_no(text: str) -> bool | None:
-    """确认的回答：是 → True，否 → False，其他话 → None（视为新指令，仲裁器第 4 条）。"""
+    """确认的回答：是 → True，否 → False，其他话 → None（视为新指令）。"""
     t = re.sub(r"[\s，。,.!！?？~～、]", "", text).lower()
     if not t:
         return None
@@ -188,7 +188,7 @@ def parse_yes_no(text: str) -> bool | None:
 
 
 def _settled(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """快照里每次都变、不算"变了"的两项去掉以后的样子：时间和现在在哪（ADR-0007 补充 2026-10-20、2026-11-13）。"""
+    """快照里每次都变、不算"变了"的两项去掉以后的样子：时间和现在在哪。"""
     return {k: v for k, v in snapshot.items() if k not in ("time", "location")}
 
 
@@ -307,16 +307,16 @@ class Arbiter(Component):
         self._step_tail: asyncio.Task[Any] | None = None   # 最近一条"动作结束"通知的发送任务：后面的排在它后面发
         self._near: dict[str, dict[str, Any]] = {}         # action_key → 路过某个地名时看一眼的进展（look_near）
         self.round_seen = False              # 慢脑确认收到了这一轮（plan 的回复到了）
-        self.wake_id = 0                     # 最近一次 kws / hid 唤醒的 wake_id（听的门第 1 条）
-        self.dismissed = False               # 用户让退下了：下一次唤醒之前不开追问窗口（补充 2026-11-16）
+        self.wake_id = 0                     # 最近一次 kws / hid 唤醒的 wake_id
+        self.dismissed = False               # 用户让退下了：下一次唤醒之前不开追问窗口
         self.wake_stamp_ns: int | None = None  # 这次唤醒的时刻（语音前端的单调时钟）
         self.wake_local = 0.0                # 本机收到这次唤醒的时刻
         self.utt_seq = 0                     # 第几句指令：判断服务复核的结果晚了就不算
-        self.suspended: Task | None = None   # 唤醒打断、等插进来的事做完再问要不要接着做的任务（补充 2026-11-05）
+        self.suspended: Task | None = None   # 唤醒打断、等插进来的事做完再问要不要接着做的任务
         self._plan_lock = asyncio.Lock()     # 一次只发一个 plan（_send_plan）
         self.resume_after = 0.0              # 唤醒后用户一直没开口，过了这个时刻也问
         self._resume_asks = 0
-        self.resume_asked = False            # 挂起的这个任务已经问过一次：不再问（补充 2026-12-10）
+        self.resume_asked = False            # 挂起的这个任务已经问过一次：不再问
         self.consulting = 0                  # 在等判断服务的那句话的序号；0 = 没有在等
         catalog.listeners.append(lambda: self.inbox.put("snapshot.changed"))
         executor.listeners.append(lambda what: self.inbox.put("snapshot.changed"))
@@ -436,14 +436,14 @@ class Arbiter(Component):
             log.warning("不认识的消息 %s", kind)
             msg.answer(Reply.error("unsupported", kind))
 
-    # ---- 唤醒即停（仲裁器第 1 条） ----
+    # ---- 唤醒即停 ----
 
     def _wake(self, data: dict[str, Any]) -> None:
         source = data.get("source")
         if source == "bus":
             return  # 大脑自己经总线发的 wake 不停
         if source not in ("kws", "hid"):
-            # 耳朵契约只有 kws / hid / bus；前端自造的值不当安全停止（ADR-0004 仲裁器第 1 条），要改前端
+            # 耳朵契约只有 kws / hid / bus；前端自造的值不当安全停止，要改前端
             log.error("唤醒来源 %r 不在耳朵契约里（kws / hid / bus），没有停下；语音前端要改报 kws 或 hid", source)
             return
         # 开听指令的窗口：带这个 wake_id、窗口内开口的识别结果算指令。没有 wake_id（按键、命令行）就关掉上一次的
@@ -475,7 +475,7 @@ class Arbiter(Component):
 
     def _voice_link(self) -> None:
         """和语音前端断开、或者它收不到声音，就听不到唤醒：不能再动（执行器的 blockers），
-        正在动的取消（ADR-0004 补充）。
+        正在动的取消。
 
         按处理这条消息时的实际状况判断：断开的消息插队，可能比先投的连上消息先到。
         """
@@ -529,7 +529,7 @@ class Arbiter(Component):
         if self.confirm is not None:
             if admitted == "answer":
                 # 只因为在等确认才放进来的语音（没唤醒、也不是刚说完话时开口的）：只认是 / 否，
-                # 别的多半是周围的人在说话，丢掉；确认接着等，超时按否（ADR-0004 补充）
+                # 别的多半是周围的人在说话，丢掉；确认接着等，超时按否
                 log.info("在等确认，这句不是是 / 否，不当指令")
                 return
             self._resolve_confirm(False, notify=False)  # 其他话视为新指令，取消待确认（这一轮随后取消）
@@ -541,7 +541,7 @@ class Arbiter(Component):
             return
         if self.suspended is not None:
             text = str(utt.get("text", ""))
-            # 问过、问句被唤醒清掉以后才回答的"好 / 不要"也算回答（补充 2026-12-10）
+            # 问过、问句被唤醒清掉以后才回答的"好 / 不要"也算回答
             answer = parse_yes_no(text) if self.resume_asked else None
             if answer or _RESUME.fullmatch(re.sub(r"[\s，。,.!！?？~～、]", "", text)):
                 self._resume(utt)
@@ -550,12 +550,12 @@ class Arbiter(Component):
                 self._drop_suspended("用户说不接着做了")
                 return
             if self.resume_asked:
-                # 只问一次：问过以后说了别的话，按新指令处理，挂起的作废、不再问（补充 2026-12-10）
+                # 只问一次：问过以后说了别的话，按新指令处理，挂起的作废、不再问
                 self._drop_suspended("问过要不要接着做，用户说了别的事，不接着做了")
         self._new_instruction(utt)
 
     def _dismiss(self, utt: dict[str, Any]) -> None:
-        """用户让退下 / 别说了（补充 2026-11-16）：停嘴，回到等唤醒词的状态。
+        """用户让退下 / 别说了：停嘴，回到等唤醒词的状态。
 
         播报后持续收到旁人交谈可能反复打开追问窗口。
         收到退下指令后停止播报，关闭交互窗口，在下一次唤醒前不接收追问。
@@ -580,7 +580,7 @@ class Arbiter(Component):
         self._say(self.config.lines.dismissed)
 
     def _admit(self, data: dict[str, Any]) -> str | None:
-        """听的门（ADR-0004 补充）：语音的识别结果收不收，收的话按哪一条。文字不过这道门。
+        """听的门：语音的识别结果收不收，收的话按哪一条。文字不过这道门。
 
         wake：唤醒后的指令；followup：机器人刚说完时开口的；answer：只因为在等回答、等确认；None：丢掉。
         """
@@ -638,19 +638,19 @@ class Arbiter(Component):
 
     def _slow_instruction(self, utt: dict[str, Any]) -> None:
         if not self.planner.online:
-            self._say(self.config.lines.planner_offline)  # 没有快脑：交慢脑的说固定应答（快脑第 9 条）
+            self._say(self.config.lines.planner_offline)  # 没有快脑：交慢脑的说固定应答
             return
         cur = self.task
         if cur is not None and not cur.ended and cur.state == ACTIVE and self.round_active and not cur.steps:
-            # 慢脑还在想、还没做事：取消旧的一轮，同一个任务带上两句重新规划（第 5 条）
+            # 慢脑还在想、还没做事：取消旧的一轮，同一个任务带上两句重新规划
             self.tasks.remark(cur, "这句话的规划被下一句取代，两句一起考虑", utterance=cur.utterance)
             cur.utterance = utt
             self._cancel_round()
             self._plan(cur, utt)
             return
         if cur is not None and not cur.ended and cur is not self.suspended:
-            # 已经在做事：旧任务作废，新开一个任务（挂起的任务留着，补充 2026-11-05 第 1 条）
-            # 新话本身不打断动作：旧任务的整段照常做完；慢脑理解后提议了新的运动才抢占（已定第 4 条）
+            # 已经在做事：旧任务作废，新开一个任务（挂起的任务留着）
+            # 新话本身不打断动作：旧任务的整段照常做完；慢脑理解后提议了新的运动才抢占
             self._cancel_round()
             running = [s.action_key for s in cur.pending()]
             self.tasks.finish(cur, SUPERSEDED, tell=True,
@@ -659,12 +659,12 @@ class Arbiter(Component):
         self.task = task
         self._plan(task, utt)
 
-    # ---- 挂起和恢复（补充 2026-11-05） ----
+    # ---- 挂起和恢复 ----
 
     def _resumable(self, task: Task) -> bool:
         """唤醒打断的这个任务能不能挂起：慢脑的任务、有运动步骤、这些步骤的能力都可重发、其中还有没做成的。
 
-        提过的运动步骤都做成了就不挂起（补充 2026-11-12）：核心看不到慢脑后面还有没有要做的，这时候事后问
+        提过的运动步骤都做成了就不挂起：核心看不到慢脑后面还有没有要做的，这时候事后问
         "要接着做吗"多半问错。
         代价：分几段提的巡航正好在两段之间被打断，不挂起，要用户重新说。
         """
@@ -698,7 +698,7 @@ class Arbiter(Component):
                 for s in task.steps.values() if s.state != "succeeded"]
 
     def _offer_resume(self) -> None:
-        """插进来的事做完了（唤醒后一直没开口也算），问一次要不要接着做（第 2 条）。
+        """插进来的事做完了（唤醒后一直没开口也算），问一次要不要接着做。
 
         每个挂起的任务只问一次，避免将后续输入反复当作恢复确认。
         """
@@ -734,9 +734,9 @@ class Arbiter(Component):
         self._say(self.config.lines.resume)
 
     def _resume(self, utt: dict[str, Any] | None, added: bool = False) -> None:
-        """接着做挂起的任务（第 3 条）：同一个任务开新的一轮，告诉慢脑哪些没做完，由它接着编排、照常 done。
+        """接着做挂起的任务：同一个任务开新的一轮，告诉慢脑哪些没做完，由它接着编排、照常 done。
 
-        added：不是用户说的"接着做"，是慢脑判断插进来的那句话（utt）属于这个任务（补充 2026-12-16）。"""
+        added：不是用户说的"接着做"，是慢脑判断插进来的那句话（utt）属于这个任务。"""
         task, self.suspended = self.suspended, None
         self.resume_asked = False
         if self.confirm is not None and self.confirm.resume:
@@ -773,7 +773,7 @@ class Arbiter(Component):
         log.info("接着做挂起的任务 %s", task.task_id)
         self._plan(task, utt, source="resume")
 
-    # ---- 快脑（仲裁器第 4 条：有把握的动作经限权交执行器） ----
+    # ---- 快脑（通过限权后交执行器） ----
 
     def _fast_act(self, utt: dict[str, Any], decision: Decision) -> bool:
         """快脑有把握就直接执行。返回真表示这句话已经处理完（执行、停下或说了不能动），不再交慢脑。"""
@@ -807,14 +807,14 @@ class Arbiter(Component):
         return lines.cannot_move.format(reason=getattr(lines, f"blocked_{kind}", lines.blocked_ready))
 
     def _fast_stop(self, decision: Decision) -> None:
-        """说话里的"停下 / 别动"（ADR-0004 补充 2026-10-23）：取消正在跑的动作，不锁存。
+        """说话里的"停下 / 别动"：取消正在跑的动作，不锁存。
 
-        和唤醒即停的第 1 条走同一条路：不管有没有把握、不管慢脑在想什么，都停；取消没确认再升级急停。
+        与唤醒共用取消流程：不管有没有把握、不管慢脑在想什么，都停；取消没确认再升级急停。
         和唤醒的区别只在：这不是安全兜底，没有唤醒也可以停，所以不用等唤醒词。
         """
         log.info("快脑叫停（%s）", decision.reason)
         self._clear_pending()
-        self._drop_suspended("用户叫停，不接着做了")  # 叫停是明说不要做了（补充 2026-11-05 第 1 条）
+        self._drop_suspended("用户叫停，不接着做了")  # 叫停是明说不要做了
         task = self.task
         if task is not None and not task.ended:
             self._cancel_round()
@@ -849,7 +849,7 @@ class Arbiter(Component):
             self.inbox.put("cancel.unconfirmed", {"result": result, "asked_stop": True})
 
     def _fast_run(self, utt: dict[str, Any], planned: list[Planned]) -> None:
-        """建任务、执行。快脑的动作抢占正在执行的慢脑任务（第 4 条：以最新的意图为准）。"""
+        """建任务、执行。快脑的动作抢占正在执行的慢脑任务（以最新意图为准）。"""
         cur = self.task
         if cur is not None and not cur.ended and cur is not self.suspended:
             self._cancel_round()
@@ -861,7 +861,7 @@ class Arbiter(Component):
         self.heard_at = time.monotonic()
         self.stall_said = 0
         if self.config.ack_fast:
-            self._say(self.config.lines.ack, task)  # 表达第 3 条：先说一句固定短应答
+            self._say(self.config.lines.ack, task)  # 先说一句固定短应答
         for p, key in zip(planned, self.executor.new_keys(len(planned))):
             p.key = key
         for p in planned:  # 慢脑不知道快脑做了什么：随下一次 plan 带过去
@@ -883,7 +883,7 @@ class Arbiter(Component):
         self._spawn(self._send_plan(args))
 
     async def _send_plan(self, args: dict[str, Any]) -> None:
-        """带上慢脑会话里没有的事（ADR-0008 第 2 条）：慢脑回了 plan 游标才前进，没送到下次再带。
+        """带上慢脑会话里没有的事：慢脑回了 plan 游标才前进，没送到下次再带。
 
         一次只发一个：前一个送没送到定下来，后一个才取事件。两个同时在路上时，后一个送到、前一个没送到，
         游标会越过前一个带的事，那几件就再也到不了慢脑。
@@ -951,7 +951,7 @@ class Arbiter(Component):
     def _notify(self, task_id: str, plan_id: str, kind: str, data: dict[str, Any]) -> None:
         self._spawn(self._quiet(self.planner.notify(task_id, plan_id, kind, data)))
 
-    # ---- 慢脑的指令（慢脑接口；规划轮次检查见第 6 条） ----
+    # ---- 慢脑的指令（仅处理当前规划轮次） ----
 
     def _current(self, args: dict[str, Any]) -> Task | None:
         """慢脑发来的消息是不是当前任务的当前一轮。"""
@@ -1000,7 +1000,7 @@ class Arbiter(Component):
                 return Reply.error("unavailable", f"现在不能动：{'；'.join(blockers)}")
             running = self.executor.motion_sequence()
             if running is not None and running.task_id == task.task_id:
-                return Reply.error("busy", "上一个动作还在执行，等它结束")  # 慢脑自己的运动不抢占（补充 2026-10-20）
+                return Reply.error("busy", "上一个动作还在执行，等它结束")  # 慢脑自己的运动不抢占
         budget = motions > 0 and self.authority.over_budget(task.motion_steps() - task.budget_base, motions)
         for p, key in zip(planned, self.executor.new_keys(len(planned))):
             p.key = key
@@ -1018,7 +1018,7 @@ class Arbiter(Component):
                                            title=p.cap.title, look=p.look, look_near=p.look_near))
         motion = any(p.cap.motion for p in planned)
         running = self.executor.motion_sequence()
-        preempt = motion and running is not None  # 别的任务的运动还在跑：以最新的意图为准（已定第 4 条）
+        preempt = motion and running is not None  # 别的任务的运动还在跑：以最新的意图为准
         self.executor.run(task.task_id, planned, {"call_id": call_id, "plan_id": task.plan_id}, preempt=preempt)
         if review is not None:
             self._reviews.append(asyncio.get_running_loop().call_later(review, self.inbox.put, "review",
@@ -1075,7 +1075,7 @@ class Arbiter(Component):
         self.confirm = None
         if c.resume:
             if not notify:
-                return  # 说了别的话：按新指令处理；挂起的任务由 _utterance 作废（只问一次，补充 2026-12-10）
+                return  # 说了别的话：按新指令处理；挂起的任务由 _utterance 作废（只问一次）
             if approved:
                 self._resume(None)
             else:
@@ -1129,7 +1129,7 @@ class Arbiter(Component):
         notes = []
         if more:
             notes.append("只列了最新的几条，更早的缩小时间范围或加关键词再查")
-        # 看到的（seen）把画面也附上，最新的几张：慢脑能再看一眼当时拍的（ADR-0008 补充 2026-11-05）
+        # 看到的（seen）把画面也附上，最新的几张：慢脑能再看一眼当时拍的
         frames = [i["image"] for i in items if i.get("kind") == "seen" and isinstance(i.get("image"), dict)]
         frames = frames[-MAX_RECALLED_FRAMES:]
         if frames:
@@ -1144,7 +1144,7 @@ class Arbiter(Component):
         msg.answer(Reply(True, data={"result": result, **({"frames": frames} if frames else {})}))
 
     async def _query_eyes(self, msg: Msg, task: Task, args: dict[str, Any]) -> None:
-        """慢脑看一眼（ADR-0004 补充 2026-11-05）：核心经本体的 camera.* 取一帧、留进记忆，
+        """慢脑看一眼：核心经本体的 camera.* 取一帧、留进记忆，
         画面附在回复里由慢脑自己看。"""
         view = args.get("view")
         if view is not None and not isinstance(view, str):
@@ -1185,14 +1185,14 @@ class Arbiter(Component):
         self._end_round()
         reply = str(args.get("reply") or "").strip()
         if reply:
-            self._say(reply, task, who="planner")  # 核心接受 done 后说出 reply（ADR-0007）
+            self._say(reply, task, who="planner")  # 核心接受 done 后说出 reply
         elif task.said_round != task.plan_id and status in ("failed", "abandoned"):
             self._say(self.config.lines.failed, task)  # 这一轮用户什么都没听到
         if args.get("resume") is True:
             if status == "completed" and not task.steps:
                 self._resume_on_done(task)
             else:
-                # 只认提示词里说的那一种：答应一句、自己什么动作都没做、结论是做成了（补充 2026-12-17）。别的情况
+                # 只认提示词里说的那一种：答应一句、自己什么动作都没做、结论是做成了。别的情况
                 # （没做成、放弃、这句话自己让身体动过）不直接接着做，照常由核心问一次
                 log.info(
                     "done 带了 resume，但结论是 %s%s：不直接接着做，照常问",
@@ -1202,10 +1202,10 @@ class Arbiter(Component):
         return Reply(True, data={"status": status})
 
     def _resume_on_done(self, task: Task) -> None:
-        """慢脑在 done 里写了 resume（补充 2026-12-16）：插进来的这句话只是让挂起的任务接着做、或者给它加了一个要求。
+        """慢脑在 done 里写了 resume：插进来的这句话只是让挂起的任务接着做、或者给它加了一个要求。
 
         reply 已经交给嘴，这里直接恢复，不问用户。没有挂起的任务（或者结束的就是它）时当普通的 done。
-        只在这个 done 的结论是做成了、任务自己没做过动作时才到这里（_done 里挡，补充 2026-12-17）。
+        只在这个 done 的结论是做成了、任务自己没做过动作时才到这里（_done 里挡）。
         """
         held = self.suspended
         if held is None or held.ended or held is task:
@@ -1239,7 +1239,7 @@ class Arbiter(Component):
         a.timer = asyncio.get_running_loop().call_later(delay, self.inbox.put, "ask.timeout", {"call_id": a.call_id})
 
     def _ask_timeout(self, a: Ask) -> None:
-        """慢脑问了问题，问句播完 ask_timeout_s 没人开口：不等了（补充 2026-12-15）。
+        """慢脑问了问题，问句播完 ask_timeout_s 没人开口：不等了。
 
         过期的澄清问题可能误收旁人交谈。和动作确认一样，从提问播完
         算起，嘴一直不停最多等到发问后 confirm_speech_max_s + ask_timeout_s。到点：这一轮取消、任务按打断记
@@ -1339,10 +1339,10 @@ class Arbiter(Component):
         self._fast_done(task)  # 快脑的任务没有慢脑：所有步骤结束，仲裁器按动作结果定终态
 
     def _worth_a_look(self, step: Step | None, data: dict[str, Any]) -> Step | None:
-        """这一步要不要替慢脑看一眼（ADR-0004 眼睛查询的补充第 9 条）：运动动作真做了、没成功（失败，或者效果被测量
+        """这一步要不要替慢脑看一眼：运动动作真做了、没成功（失败，或者效果被测量
         否定），又有眼睛。提交就被本体拒掉的不看（机器人没为它动过，原因在回复里）；被取消的不看（是人或系统叫停的）。
 
-        慢脑自己要的那一眼（propose 这一步的 look，补充第 10 条）反过来：这一步做成了才看。"""
+        慢脑自己要的那一眼（propose 这一步的 look）反过来：这一步做成了才看。"""
         if step is None or not self.executor.views():
             return None
         if self._asked_look(step, data):
@@ -1381,10 +1381,10 @@ class Arbiter(Component):
         self._step_tail = self._spawn(send())
 
     async def _look(self, task: Task, step: Step, note: dict[str, Any]) -> None:
-        """运动动作没成功：取默认视角的画面，附在这条通知里、留进记忆（ADR-0004 眼睛查询的补充第 9 条）。
+        """运动动作没成功：取默认视角的画面，附在这条通知里、留进记忆。
         核心不看懂画面，只是省掉慢脑"先申请看、再等一轮"；取不到、超时就照常发通知，不附。
 
-        慢脑要的那一眼（这一步的 look，补充第 10 条）走同一条路：做成了就看，画面随通知到；这时执行器已经在做
+        慢脑要的那一眼（这一步的 look）走同一条路：做成了就看，画面随通知到；这时执行器已经在做
         下一步，机器人不用停下来等慢脑。没取到要告诉它（它在等这张画面）。"""
         views = self.executor.views()
         if not views:
@@ -1427,7 +1427,7 @@ class Arbiter(Component):
             note.setdefault("frames", []).append(image)
 
     async def _watch_near(self, task: Task, step: Step, watch: dict[str, Any]) -> None:
-        """这一步的路上路过一个地名时替慢脑看一眼，不停（propose 的 look_near，ADR-0004 眼睛查询的补充第 11 条）。
+        """这一步的路上路过一个地名时替慢脑看一眼，不停（propose 的 look_near）。
 
         将路过取图设为独立站点会导致导航减速、停车、核验和重新起步。
         定期查询 location.get，第一次进入配置的距离范围就取一帧，留进记忆。
@@ -1478,9 +1478,9 @@ class Arbiter(Component):
         log.info("%s 路过取图成功", step.action_key)
 
     def _fast_done(self, task: Task | None) -> bool:
-        """快脑直接执行的任务：步骤全部结束就定终态，不经过慢脑（任务记录第 5 条的同样条件）。
+        """快脑直接执行的任务：步骤全部结束就定终态，不经过慢脑。
 
-        打断不是失败：唤醒打断的任务留在"被打断"，不说"没办成"（第 3 条的"要继续吗"以后接）；
+        打断不是失败：唤醒打断的任务留在"被打断"，不说"没办成"；
         被取消的（听不到唤醒了）记作废，也不说。只有真的失败、或者效果被测量否定才说话。
         """
         if task is None or task.source != "fast" or task.ended or task.pending():
@@ -1561,10 +1561,10 @@ class Arbiter(Component):
         self._notify(task.task_id, task.plan_id or "", "snapshot", snap)
 
     async def _locate(self, snapshot: dict[str, Any]) -> None:
-        """这一轮规划带上"现在在哪"（ADR-0004 补充 2026-11-13）：现问本体，到各个地名的直线距离，近的在前；不知道
-        时带原因。这台不报位置、问不到就不带。只有地名和距离，没有坐标（ADR-0004「记忆」）。和时间一样随 plan 的
+        """这一轮规划带上"现在在哪"：现问本体，到各个地名的直线距离，近的在前；不知道
+        时带原因。这台不报位置、问不到就不带。只有地名和距离，没有坐标。和时间一样随 plan 的
         snapshot 送过去（`location`），慢脑写在这一轮输入的开头、不记进快照：走着每问一句都变，记进快照的话每轮
-        多一份（ADR-0007 补充 2026-10-20 对时间的做法）。
+        多一份。
 
         动作结束时的读数可能已经过期，每一轮都要重新查询位置。"""
         try:
@@ -1598,7 +1598,7 @@ class Arbiter(Component):
                            source=who, task=task.task_id if task is not None else None)
 
     def _check_stall(self) -> None:
-        """慢脑在想、用户很久没听到声音：说一句固定的话（ADR-0004 仲裁器补充 2026-10-20）。
+        """慢脑在想、用户很久没听到声音：说一句固定的话。
 
         两句都从同一个起点算：开始想或上次说真话，取较晚的；等动作的时间不算。嘴还在播、还有话排着时不算沉默，
         从嘴停下来重新算：合成比说话慢，一句长话要播十几秒，这期间再排一句"我想一下"只会把后面的真话挤掉

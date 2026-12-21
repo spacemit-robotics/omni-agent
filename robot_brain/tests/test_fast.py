@@ -201,7 +201,7 @@ class DecideTest(unittest.TestCase):
         self.assertIn("catalog", d.reason)
 
     def test_shift_without_lateral_goes_slow_not_turning(self):
-        # 有转向、没有横移：原来改成原地转 90°，那不是用户说的"平移"；ADR-0004 只授权反过来的那条退路
+        # 有转向、没有横移：原来改成原地转 90°，那不是用户说的"平移"；只有缺少转向能力时才允许用横移替代转向
         for drop in ("move_relative", "lateral"):
             with self.subTest(drop=drop):
                 caps = standard_caps()
@@ -213,7 +213,7 @@ class DecideTest(unittest.TestCase):
                 self.assertEqual(make_brain(caps).decide("向右平移半米").kind, SLOW)
 
     def test_side_walk_without_turning_uses_the_sidestep(self):
-        # ADR-0004：没有转向的机器人，"往左走两米"改用横移（声明了的话），两样都没有交慢脑
+        # 没有转向的机器人，"往左走两米"改用横移（声明了的话），两样都没有交慢脑
         caps = [c for c in standard_caps() if c["capability_id"] != "rotate_relative"]
         d = make_brain(caps).decide("往左走两米")
         self.assertEqual(d.kind, ACT, d.reason)
@@ -228,7 +228,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(make_brain(caps).decide("挥挥手").kind, ACT)
         elevated_wave = [dict(c, risk_class="elevated") if c["capability_id"] == "wave" else c for c in caps]
         d = make_brain(elevated_wave).decide("挥挥手")
-        self.assertEqual(d.kind, SLOW)  # 快脑只直接执行 normal 风险（快脑第 7 条）
+        self.assertEqual(d.kind, SLOW)  # 快脑只直接执行 normal 风险
         self.assertIn("elevated", d.reason)
 
     def test_rule_and_grammar_reasons_are_recorded(self):
@@ -242,7 +242,7 @@ class DecideTest(unittest.TestCase):
 
 
 class BeyondVocabularyTest(unittest.IsolatedAsyncioTestCase):
-    """跳、空翻、倒立这类标准词表以外的动作交慢脑（ADR-0004 补充 2026-11-12）：语法不认这些词，却认同一句里的方向。"""
+    """跳、空翻、倒立这类标准词表以外的动作交慢脑：语法不认这些词，却认同一句里的方向。"""
 
     SENTENCES = ("向前跳一下", "往前跳", "跳起来", "来个后空翻", "向后翻个跟头", "转个跟头", "倒立", "直立起来",
                  "比个心", "往前翻滚", "跟我握手", "跳个舞", "来段舞蹈", "原地转着舞一个")
@@ -263,7 +263,7 @@ class BeyondVocabularyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("「比个心」", brain.decide("给我比个心").reason, "原因里记的是最具体的那个词")
 
     def test_the_words_come_from_deploy_not_from_the_brain(self):
-        """各家的非标准动作不一样：词表在 [core.fast] beyond，不写在 robot_brain 里（ADR-0001 的验收标准）。"""
+        """各家的非标准动作不一样：词表在 [core.fast] beyond，不写在 robot_brain 里。"""
         self.assertEqual(make_brain().decide("向前跳一下").kind, ACT, "没配词表：没有这条规则，语法照它认得的做")
         bow = make_brain(beyond=["鞠躬"])           # 另一台机器人的非标准动作
         self.assertEqual(bow.decide("向前鞠躬").reason.split("：")[0], "beyond")
@@ -304,7 +304,7 @@ class BeyondVocabularyTest(unittest.IsolatedAsyncioTestCase):
 
 
 class DismissTest(unittest.TestCase):
-    """"退下 / 闭嘴"这类让机器人别说了、回到等唤醒的话（仲裁器补充 2026-11-16）：只认整句。"""
+    """"退下 / 闭嘴"这类让机器人别说了、回到等唤醒的话：只认整句。"""
 
     YES = (
         "退下",
@@ -354,7 +354,7 @@ class DismissTest(unittest.TestCase):
 
 
 class MisheardTest(unittest.IsolatedAsyncioTestCase):
-    """听错表（ADR-0004 补充 2026-11-12）：识别稳定地把一句指令听成别的字，整句对上就按它其实是哪句处理。"""
+    """听错表：识别稳定地把一句指令听成别的字，整句对上就按它其实是哪句处理。"""
 
     TABLE = {"好下": "趴下", "爬下": "趴下"}
 

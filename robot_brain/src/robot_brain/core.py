@@ -4,10 +4,8 @@
     python -m robot_brain.core --config core.json --stdin     # 运行，从标准输入读文字（/wake 表示按键唤醒）
     python -m robot_brain.core --config core.json --check     # 只校验配置
 
-配置是启动器从 deploy 的 TOML 生成的 JSON（ADR-0006 第 5 条），字段见 CoreConfig。
-文字输入、语音（deploy 配了语音前端时）、本体契约、慢脑、快脑（规则和关键字/语法）、记忆（做过的、听到的、
-说过的，ADR-0008）、
-按需看一眼（经本体的 camera.*）；视觉插件（持续感知）、MCP、条件任务还没接。
+配置是启动器从 deploy 的 TOML 生成的 JSON，字段见 CoreConfig。
+核心处理文字与可选语音输入，协调快脑、慢脑、记忆和动作执行。按需取图通过本体的 camera.* 完成。
 """
 
 from __future__ import annotations
@@ -67,21 +65,21 @@ class CoreFast:
     judge_socket: str = ""           # 判断服务的套接字（[plugins.judge]）；空 = 不接，只用规则和语法
     judge_timeout_s: float = 1.0     # 一句话最多等判断服务多久，超了按没有答案
     judge_intent_threshold: float = 0.5  # 选中的能力自己的概率至少这么高才采信
-    # 白名单兼选项措辞：能力 id → 给判断服务看的标签（ADR-0004 补充 2026-10-23）。
+    # 白名单兼选项措辞：能力 id → 给判断服务看的标签。
     # 这张表就是 S1 能决定的动作，表外的一律交慢脑；两个保留键 "stop" / "none" 是"停下"
     # 和"以上都不是"。不配整张表时不收窄（测试和离线用）。
     judge_labels: dict[str, str] = field(default_factory=dict)
-    # 听错表（ADR-0004 补充 2026-11-12）：识别稳定地把某句指令听成的写法 → 它其实是哪句（"好下" → "趴下"）。
+    # 听错表：识别稳定地把某句指令听成的写法 → 它其实是哪句（"好下" → "趴下"）。
     # 整句去掉标点后和左边一样才换；只管快脑，交慢脑的仍是原句。
     misheard: dict[str, str] = field(default_factory=dict)
-    # 这台机器人标准词表以外的动作词（ADR-0004 补充 2026-11-12）：句子里有就交慢脑，免得语法只认出同一句里的方向
+    # 这台机器人标准词表以外的动作词：句子里有就交慢脑，免得语法只认出同一句里的方向
     # （"向前跳一下"成了往前走）。随机器人变，写在它的模板里；不配就没有这条。
     beyond: list[str] = field(default_factory=list)
 
 
 @dataclass
 class CoreMemory:
-    """[core.memory]：记忆（ADR-0008）。"""
+    """[core.memory]：记忆。"""
 
     keep_days: float = 30.0          # 做过的、听到的、说过的留多少天
 
@@ -90,7 +88,7 @@ class CoreMemory:
 class CoreConfig:
     """deploy 给 brain-core 的那几段：[core.limits]、[core.fast]、[core.memory]、[core.lines]、[core.exclude]。
 
-    其余参数（指令超时、重连间隔、续租失败次数等）是实现细节，留在各模块的 *Config 里，不进 deploy（ADR-0006 补充）。
+    其余参数（指令超时、重连间隔、续租失败次数等）是实现细节，留在各模块的 *Config 里，不进 deploy。
     """
 
     limits: CoreLimits = field(default_factory=CoreLimits)
@@ -99,7 +97,7 @@ class CoreConfig:
     vision: VisionConfig = field(default_factory=VisionConfig)
     lines: Lines = field(default_factory=Lines)                      # 核心自己说的固定的话，随语言
     exclude: dict[str, list[str]] = field(default_factory=dict)      # 来源 → 不许它发起的能力 id
-    body_socket: str = "/run/omni-agent/body.sock"                  # 启动器按 ADR-0006 的固定位置填
+    body_socket: str = "/run/omni-agent/body.sock"                  # 启动器按部署目录填写
     planner_socket: str = "/run/omni-agent/planner.sock"
     voice_socket: str = ""  # 语音前端（[plugins.voice]）；空 = 没有语音，只收文字
     text_socket: str = ""   # interaction = "text" 时由启动器填，空 = 不监听文字控制

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "感官契约：显示 v1",
+  "title": "显示接口设计草案（尚未接入）",
   "description": "各指令的 args、回复 data 和事件 data。信封见 ../../envelope/envelope.json，语义见 ../display.md。",
   "$defs": {
     "state_name": {

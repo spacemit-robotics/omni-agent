@@ -1,4 +1,4 @@
-"""表达：嘴和显示，先说再动。见 ADR-0004「表达」。"""
+"""表达模块负责播报和文字反馈。"""
 
 from __future__ import annotations
 

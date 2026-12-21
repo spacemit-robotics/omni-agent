@@ -4,7 +4,7 @@
 - 嘴：一次只说一句。要说的话排队，上一轮的 `turn.end` 到了再发下一句；回 `busy` / `not_ready` 就过一会儿再试。
   唤醒、停嘴之后，之前发出去的话不再播：排着的清掉，被打断的那一轮之后不接着说，回复晚于唤醒到的那一轮自己停掉。
 - 记下每一轮播报的起止（对方的单调时钟），听的门据此判断一句话是不是在机器人刚说完时开口的。
-- 连接断了大脑就听不到唤醒：断开、重连都告诉仲裁器（禁止运动，ADR-0004 补充）。前端报收音停了（`hearing`
+- 连接断了大脑就听不到唤醒：断开、重连都告诉仲裁器（禁止运动）。前端报收音停了（`hearing`
 ok=false）同样。
   断开时这条连接上的播报记录和排着的话都作废（前端可能已经重启）。
 - 对方发来格式不对的消息只忽略这一条，不让端口停掉。
@@ -114,7 +114,7 @@ class VoicePort(Component):
         self.turns.clear()
         self._ended.clear()
         if self.queue:
-            log.warning("和语音前端断开，没说出去的 %d 句丢掉", len(self.queue))  # ADR-0004 补充：没连上时要说的话丢掉
+            log.warning("和语音前端断开，没说出去的 %d 句丢掉", len(self.queue))  # 没连上时要说的话丢掉
             self.queue.clear()
 
     # ---- 耳朵 ----
@@ -213,7 +213,7 @@ class VoicePort(Component):
         return self.up and self.hearing
 
     def spoke_within(self, speech_start_ns: int | None, window_s: float) -> bool:
-        """这句话是不是在机器人说话时、或者说完 window_s 之内开口的（听的门第 3 条）。
+        """这句话是不是在机器人说话时、或者说完 window_s 之内开口的。
 
         有开口时刻就和播报起止比（同是对方的时钟）；没有就退一步，用本机收到识别结果的时刻比，更严。
         """

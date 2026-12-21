@@ -1,5 +1,4 @@
-"""学习型策略委派：VLN / VLA / WAM 在 runtime 侧，大脑交子任务（instruction）并按长动作监督。见
-ADR-0004「学习型策略委派」。"""
+"""学习型策略委派：VLN / VLA / WAM 在 runtime 侧，大脑交子任务（instruction）并按长动作监督。"""
 
 from __future__ import annotations
 

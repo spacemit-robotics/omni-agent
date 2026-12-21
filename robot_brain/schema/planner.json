@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "慢脑协议 planner/1",
-  "description": "brain-core 和 brain-planner 之间的消息：hello 的 state、各指令的 args、回复 data 和事件 data。信封见 ../../contracts/envelope/envelope.json，语义见 ../../docs/adr/0007-慢脑harness.md。慢脑是服务端，核心连它。robot_brain 内部协议，不进 contracts。未知字段忽略，所以不设 additionalProperties: false。",
+  "description": "brain-core 和 brain-planner 之间的消息：hello 的 state、各指令的 args、回复 data 和事件 data。信封见 ../../contracts/envelope/envelope.json，语义见 ../../docs/architecture/README.md。慢脑是服务端，核心连它。robot_brain 内部协议，不进 contracts。未知字段忽略，所以不设 additionalProperties: false。",
   "$defs": {
     "name": {"type": "string", "minLength": 1},
     "round": {
@@ -41,10 +41,10 @@
       "description": "运行时快照；慢脑整份替换上一份，只在变化时放进上下文",
       "properties": {
         "state": {"type": "object", "description": "机器人状态摘要（能不能动和原因、姿势）"},
-        "eyes": {"type": "object", "description": "能不能看：can_see 和现有的视角（ADR-0004 眼睛查询的补充第 5 条）"},
+        "eyes": {"type": "object", "description": "能不能看：can_see 和现有的视角"},
         "location": {
           "type": "object",
-          "description": "现在在哪：known 和到各个地名的直线距离（近的在前），或者不知道的原因；只有地名和距离，没有坐标。和 time 一样每次都变，不算快照变化、不记进快照，慢脑写在每轮输入的开头（ADR-0004 眼睛查询的补充第 7 条）",
+          "description": "现在在哪：known 和到各个地名的直线距离（近的在前），或者不知道的原因；只有地名和距离，没有坐标。和 time 一样每次都变，不算快照变化、不记进快照，慢脑写在每轮输入的开头",
           "required": ["known"],
           "properties": {
             "known": {"type": "boolean"},
@@ -130,7 +130,7 @@
                 "capability_id": {"$ref": "#/$defs/name", "description": "能力目录里带前缀的 id，例如 body:move_relative"},
                 "args": {"type": "object"},
                 "announce": {"type": "string", "description": "开始这一步时说给用户听；核心在提交这一步时说出来"},
-                "look": {"type": "boolean", "description": "这一步做成以后核心替慢脑朝前看一眼，画面附在这一步的 step.end 里（ADR-0004 眼睛查询的补充第 10 条）"},
+                "look": {"type": "boolean", "description": "这一步做成以后核心替慢脑朝前看一眼，画面附在这一步的 step.end 里"},
                 "look_near": {"type": "string", "description": "这一步的路上走到离这个地名 1 m 以内时核心替慢脑朝前看一眼，不停，画面附在这一步的 step.end 里（补充第 11 条）"}
               }
             }
@@ -162,7 +162,7 @@
           "steps": {"type": "array", "items": {"$ref": "#/$defs/name"}, "description": "所依据的动作 key；做过动作的任务至少列一个"},
           "reply": {"type": "string", "minLength": 1, "description": "说给用户听的结果；核心接受 done 后说出来，拒绝就不说。模型在同一步已经说过话、或慢脑代发的 done 不带"},
           "summary": {"type": "string", "description": "给系统记录的结论，不说给用户"},
-          "resume": {"type": "boolean", "description": "有挂起的任务、这句话只是让它接着做或给它加要求：核心说完 reply 就恢复挂起的任务，不问用户（ADR-0004 补充 2026-12-16）"}
+          "resume": {"type": "boolean", "description": "有挂起的任务、这句话只是让它接着做或给它加要求：核心说完 reply 就恢复挂起的任务，不问用户"}
         }
       }
     },

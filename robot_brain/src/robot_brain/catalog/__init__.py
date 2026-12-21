@@ -1,4 +1,4 @@
-"""能力目录：本体能力和 MCP 工具，按实际接上的建。见 ADR-0004「能力目录」。"""
+"""能力目录按本体上报的描述符建立，随能力变化更新。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Capability:
-    """统一字段（能力目录第 2 条）。id 带提供方前缀，例如 body:move_relative。"""
+    """统一字段。id 带提供方前缀，例如 body:move_relative。"""
 
     id: str
     provider: str          # body / mcp / sense
@@ -131,7 +131,7 @@ def _check_value(name: str, value: Any, schema: dict[str, Any]) -> str | None:
 
 
 def check_args(schema: dict[str, Any], args: Any) -> tuple[dict[str, Any], str | None]:
-    """补上默认值（能力描述符的 default，快脑第 6 条），再按 schema 查。返回 (补好的参数, 错误说明或 None)。"""
+    """补上默认值（能力描述符的 default），再按 schema 查。返回 (补好的参数, 错误说明或 None)。"""
     if not isinstance(args, dict):
         return {}, "args 应该是对象"
     props: dict[str, Any] = schema.get("properties") or {}

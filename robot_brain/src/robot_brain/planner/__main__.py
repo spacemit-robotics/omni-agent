@@ -3,8 +3,8 @@
     python -m robot_brain.planner --config planner.json           # 运行
     python -m robot_brain.planner --check --config planner.json   # 只校验配置，不启动
 
-配置是启动器从 deploy 的 TOML 生成的 JSON（ADR-0006 第 5 条），字段见 config.py。
-启动器的 check 用 --check 校验慢脑那一份（ADR-0006 补充），校验代码和运行时是同一份。
+配置是启动器从 deploy 的 TOML 生成的 JSON，字段见 config.py。
+启动器的 check 用 --check 校验慢脑那一份，校验代码和运行时是同一份。
 模型的 API key 从环境变量读（ModelConfig.api_key_env），不写进配置文件。
 """
 

@@ -58,7 +58,7 @@ omni-agent --root "$HOME/.omni-agent" run core --config ./robot.toml
 
 | 项目 | 路径 | 用途 |
 |---|---|---|
-| Omni Agent | `components/omni_agent` | 生成 `spacemit-omni-agent`，提供大脑、启动器和协议 |
+| Omni Agent | `components/omni_agent`（组件布局）或 `application/native/omni_agent`（迁移前的布局） | 生成 `spacemit-omni-agent`，提供大脑、启动器和协议 |
 | VoiceKit | `components/voice_kit` | 独立提供语音服务，通过 [VoiceKit 插件](plugins/voicekit/README.md) 连接 |
 | 机器人应用 | `application/` | 提供本体服务、设备参数和应用配置。通过 `body/1` 声明实际可用的动作、视角和位置 |
 
@@ -80,7 +80,9 @@ PYTHONPATH=deploy:robot_brain/src python3 -m omni_agent check --config examples/
 
 ## 快速了解
 
-核心是 `robot_brain`。各家机器人、语音、视觉通过 `contracts` 定义的接口接入。接入实际设备前请先读[停止与控制权契约](contracts/safety/README.md)和[部署说明](deploy/README.md)。
+- 开发本体、语音服务或意图引擎时，从[接入规范](contracts/README.md)选择需要实现的接口。
+- 理解进程分工、动作抢占和控制权时，阅读[架构与设计决策](docs/architecture/README.md)。
+- 集成实际设备前，请先读[停止与控制权契约](contracts/safety/README.md)和[部署说明](deploy/README.md)。
 
 | 目录 | 职责 |
 |---|---|
@@ -89,12 +91,11 @@ PYTHONPATH=deploy:robot_brain/src python3 -m omni_agent check --config examples/
 | [`plugins/`](plugins/README.md) | VoiceKit 直连语音总线。可选的 Intent 判断服务在独立进程运行 |
 | `deploy/` | `omni-agent` 启动器、配置校验、契约测试和系统服务启用命令 |
 | `debian/` | deb 元数据、系统账号、目录权限和 systemd 单元 |
-| `docs/adr/` | 架构决策记录 |
-| `docs/architecture/` | 架构图 |
-| `docs/proposals/` | 面向未来的接口草案（不约束代码，采纳后进 ADR 和 contracts） |
+| [docs/architecture/](docs/architecture/README.md) | 架构图、设计决策和维护边界 |
+| [docs/roadmap.md](docs/roadmap.md) | 规划中的能力及接口草案 |
 | [runtimes/](runtimes/README.md) | 本体服务接入、模拟测试和安全要求 |
 
-`contracts` 单独打版本号，写 runtime 和插件的团队对着它实现。
+[接口版本](contracts/README.md#版本与兼容性)独立于安装包版本。本版服务通过本机 Unix 套接字通信。
 
 `robot_brain`、插件和本体 runtime 通过 `contracts` 通信。启动器按 [robot.toml](deploy/README.md) 选择插件，不扫描目录执行代码。运动统一由执行器提交给 runtime。现场技能写在 `[[planner.skills]]`，每一步仍要通过限权。
 

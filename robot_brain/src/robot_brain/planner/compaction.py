@@ -1,4 +1,4 @@
-"""双缓冲上下文压缩。见 ADR-0007 第 8 条。
+"""双缓冲上下文压缩。
 
 主循环从不等摘要：
 - 本地清理（同步，毫秒级，不调模型）：旧工具结果换回执、旧图换占位，硬上限时连推理一起清；
@@ -107,7 +107,7 @@ class Compactor:
         """每次请求模型前：换入已就绪的摘要；能看图时只留最近几帧；超软阈值就清理并按需启动后台摘要；
         超硬阈值就强制压下来。"""
         self.swap_if_ready()
-        if self.ctx.config.vision:  # ADR-0007 第 7 条：更早的画面主动换成占位，不等到超阈值
+        if self.ctx.config.vision:  # 更早的画面主动换成占位，不等到超阈值
             self._retire(self._old_frames(self.ctx.retired(self.log.entries), self.ctx.visible(self.log.entries),
                                           self.config.keep_frames))
         if self.ctx.measure(self.log.entries) <= self.config.soft_tokens:
@@ -226,7 +226,7 @@ class Compactor:
         if upto is None:
             return
         base_upto, _ = self.ctx.summary_state(self.log.entries)
-        # 优先切在一轮结束处（ADR-0007 第 8 条补充）：往前退到最近的 round.end。
+        # 优先切在一轮结束处：往前退到最近的 round.end。
         # 退完要摘的太少（单独一轮就很长）才切在这一轮中间。
         cuts = [upto]
         end = next((e.seq for e in reversed(self.ctx.visible(self.log.entries))

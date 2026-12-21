@@ -1,6 +1,6 @@
-# 嘴
+# 语音播报
 
-感官契约的一部分，0.1.0 草案。传输、信封和通用义务见 [contracts/envelope](../envelope/README.md)。字段和语义以本文为准，消息格式见 [schema/mouth.json](schema/mouth.json)；提供方可以多发字段，大脑忽略不认识的。
+服务端遵循[信封 v1](../envelope/README.md)和[语音控制握手](README.md#控制连接)。消息格式见 [mouth.json](schema/mouth.json)。
 
 | 指令 | args | 回复 data | 说明 |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | `cancel` | — | `cancelled`（有没有停下一轮） | 只停当前这一轮播报，没有别的作用（SM-2） |
 | `status` | — | `ready`、`turn_id`（0 = 没在播） | 随时可用 |
 
-`hello` 的 `state` 带 `status` 回复的这些字段；同一条连接也是耳朵时，还带耳朵的字段。
+大脑控制连接的 `hello.data.state` 与 `status` 回复还要包含[语音输入字段](ears.md)。
 
 | 事件 | data | 时机 |
 |---|---|---|

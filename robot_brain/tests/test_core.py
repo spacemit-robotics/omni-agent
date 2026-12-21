@@ -230,7 +230,7 @@ class FastActTest(CoreCase):
         self.assertEqual((task.state, self.said), ("failed", ["好的。", "抱歉，这件事没办成。"]))
 
     async def test_fast_result_goes_to_the_next_plan(self):
-        """审查复现：快脑任务的最后一步结束时提前返回，慢脑下次只知道"发起过"，不知道失败了（ADR-0007 events）。"""
+        """审查复现：快脑任务的最后一步结束时提前返回，慢脑下次只知道"发起过"，不知道失败了。"""
         self.rt.outcomes["sit"] = {"state": "failed", "code": "blocked", "message": "地上有水"}
         with self.assertLogs("robot_brain.arbiter", "INFO") as logs:
             self.core.senses.hear("坐下")
@@ -251,7 +251,7 @@ class FastActTest(CoreCase):
         await self.until(lambda: self.rt.motion_active())
         self.core.senses.wake("kws")
         await self.until(lambda: not self.rt.motion_active())
-        # 任务留在"被打断"：唤醒不是失败，不等慢脑再说（第 3 条的"要继续吗"以后接）
+        # 任务留在"被打断"：唤醒不是失败，不等慢脑再说
         task = self.fast_task()
         self.assertEqual(task.state, "interrupted")
         self.assertNotIn("抱歉，这件事没办成。", self.said)
@@ -472,7 +472,7 @@ class JudgeWakeTest(CoreCase):
         self.assertEqual(self.model.by("planning"), [])
 
     async def test_wake_drops_a_judge_answer_still_on_its_way(self):
-        """审查复现：说"往前走一米"，判断服务还没答就按键唤醒，答案回来照样前进一米（ADR-0004 仲裁器第 1 条）。"""
+        """审查复现：说"往前走一米"，判断服务还没答就按键唤醒，答案回来照样前进一米。"""
         walk = next(c.title for c in self.core.catalog.items.values() if c.standard_id == "motion.move_relative")
         judge = GateJudge(walk)
         self.core.arbiter.fast = FastBrain(self.core.catalog, judge)
@@ -936,7 +936,7 @@ class FaultTest(CoreCase):
         await asyncio.sleep(0.2)
         self.assertEqual(self.rt.stops, ["cancel_timeout"])
 
-    # ---- 停不下来的动作（本体对取消回 not_interruptible，ADR-0004 补充 2026-11-16）----
+    # ---- 停不下来的动作（本体对取消回 not_interruptible）----
 
     async def test_wake_during_an_action_that_cannot_be_interrupted_does_not_stop(self):
         """唤醒时遇到不可中断的动作，拒绝取消，动作继续到自然结束。"""
@@ -1222,8 +1222,7 @@ def nav(place: str) -> dict:
 
 
 class ResumeTest(CoreCase):
-    """被唤醒打断的巡航挂起，插进来的事做完问要不要接着做；说要就由慢脑从没做完的地方接着编排（ADR-0004 补充
-    2026-11-05）。"""
+    """被唤醒打断的巡航挂起，插进来的事做完问要不要接着做；说要就由慢脑从没做完的地方接着编排。"""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -1278,8 +1277,7 @@ class ResumeTest(CoreCase):
         self.assertIn(f"【恢复任务 {cruise.task_id}】", self.plans()[-1])
 
     async def test_done_with_resume_goes_on_without_asking(self):
-        """插进来的话只是给挂起的任务加要求：慢脑在 done 里写 resume，说完就接着做，不问（ADR-0004 补充
-        2026-12-16）。"""
+        """插进来的话只是给挂起的任务加要求：慢脑在 done 里写 resume，说完就接着做，不问。"""
         cruise = await self.cruise_then_wake()
         self.model.steps += [
             calls(("done", {"outcome": "succeeded", "steps": [], "reply": "好，走完告诉你", "resume": True})),
@@ -1307,7 +1305,7 @@ class ResumeTest(CoreCase):
         self.assertIsNone(self.core.arbiter.suspended)
 
     async def test_done_failed_with_resume_asks_instead(self):
-        """done 写了 failed 又带 resume：不直接接着走，照常问一次（补充 2026-12-17，审查时用真实大脑复现过）。"""
+        """done 写了 failed 又带 resume：不直接接着走，照常问一次。"""
         cruise = await self.cruise_then_wake()
         for outcome in ("failed", "abandoned"):
             self.model.steps.append(
@@ -1335,7 +1333,7 @@ class ResumeTest(CoreCase):
         self.assertFalse(any("【恢复任务" in t for t in self.plans()))
 
     async def test_a_hedged_no_after_the_question_is_not_a_yes(self):
-        """问过"要接着做吗"，用户又喊唤醒词答"好像不行"：以前按"好"打头算成了是，接着走了（补充 2026-12-17）。"""
+        """问过"要接着做吗"，用户又喊唤醒词答"好像不行"：以前按"好"打头算成了是，接着走了。"""
         cruise = await self.cruise_then_wake()
         await self.until(lambda: self.said[-1:] == [self.resume_line])
         self.core.senses.wake("kws")
@@ -1521,7 +1519,7 @@ class ResumeTest(CoreCase):
 
 
 class MemoryTest(CoreCase):
-    """记忆接进核心（ADR-0008）：慢脑查得到快脑做过的事；没交给慢脑的事、听到和说过的话，核心重启后还在。"""
+    """记忆接进核心：慢脑查得到快脑做过的事；没交给慢脑的事、听到和说过的话，核心重启后还在。"""
 
     def memory_config(self, tmp):
         return MemoryConfig(path=f"{tmp}/core/memory.db")
@@ -1671,7 +1669,7 @@ class PostureSnapshotTest(CoreCase):
             self.rt.posture = posture
             self.rt._state_changed()
             await self.until(lambda: self.core.executor.posture() == posture)
-            # 契约的词原样给：趴着还是躺着随身体，大脑里不写（ADR-0004 贯穿规则）
+            # 契约的词原样给：趴着还是躺着随身体，大脑里不写
             self.assertEqual((await self.ask("我" + word))["posture"], posture)
         self.rt.posture = "upside_down"                                     # 不认识的词不往慢脑那边传
         self.rt._state_changed()
@@ -1707,7 +1705,7 @@ class LocationTest(CoreCase):
         self.assertNotIn("4.8", told, "别的字段（坐标）不往慢脑那边传")
 
     async def test_the_place_is_not_part_of_the_snapshot(self):
-        """ADR-0007 补充 2026-10-20 对时间的做法：每次都变的不记进快照，不然走着每问一句都多记一份（go2 约
+        """时间随每轮请求传递。每次都变的不记进快照，不然走着每问一句都多记一份（go2 约
         1.9k token）。"""
         self.rt.location = {"known": True, "places": [{"place": "门口", "distance_m": 12.8}]}
         await self.ask("十二米多")
@@ -1738,7 +1736,7 @@ class LocationTest(CoreCase):
 
 
 class EyesTest(CoreCase):
-    """慢脑看一眼（ADR-0004 补充 2026-11-05）：核心经本体的 camera.* 取一帧，留进记忆，画面附在结果里给慢脑。"""
+    """慢脑看一眼：核心经本体的 camera.* 取一帧，留进记忆，画面附在结果里给慢脑。"""
 
     def memory_config(self, tmp):
         return MemoryConfig(path=f"{tmp}/core/memory.db")
@@ -1850,7 +1848,7 @@ class EyesTest(CoreCase):
         result = await self.look({"view": "back"})
         self.assertIn("没有这个视角 back", result["content"])
 
-    # ---- 运动动作没成功：核心替慢脑看一眼，画面附在"动作结束"通知里（ADR-0004 眼睛查询的补充第 9 条）----
+    # ---- 运动动作没成功：核心替慢脑看一眼，画面附在"动作结束"通知里----
 
     def step_notes(self) -> list[dict]:
         return [e.data for e in self.planner.log.entries
@@ -1955,7 +1953,7 @@ class EyesTest(CoreCase):
         self.assertEqual([len(self.shown(n)) for n in self.step_notes()], [0, 0])
         self.assertEqual(self.rt.captures, 0)
 
-    # ---- 慢脑在某一步上写了 look：做成以后替它看一眼，画面随这一步的通知到（补充第 10 条）----
+    # ---- 慢脑在某一步上写了 look：做成以后替它看一眼，画面随这一步的通知到----
 
     async def test_a_step_that_asks_for_a_look_gets_one_when_it_succeeds(self):
         """带 look 的步骤成功时附上到达时的画面。"""
@@ -2005,7 +2003,7 @@ class EyesTest(CoreCase):
         results = [e.data["content"] for e in self.planner.log.entries if e.type == "tool.result"]
         self.assertTrue(any("第 1 步的 look 应该是 true 或 false" in r for r in results), results)
 
-    # ---- 路过一个地名时替慢脑看一眼，不停（propose 的 look_near，补充第 11 条）----
+    # ---- 路过一个地名时替慢脑看一眼，不停（propose 的 look_near）----
 
     async def passing(self, place: str, far: float, near: float | None, after: float = 0.25):
         """去客厅要走 0.8 s；出发时离 place 有 far 米，after 秒后到 near 米（None = 一直不靠近）。"""
@@ -2094,7 +2092,7 @@ class PartsTest(unittest.TestCase):
             ("不好", False),
             ("去厨房吧", None),
             ("", None),
-            # 补充 2026-12-17：肯定词打头的短句不都是"是"
+            # 肯定词打头的短句不都是"是"
             ("好的好的", True),
             ("行吧", True),
             ("好啊去吧", True),

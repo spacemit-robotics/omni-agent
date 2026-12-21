@@ -1,9 +1,9 @@
-"""指令语法（ADR-0004 快脑第 3 条）：把一句话对应到标准能力词表（本体契约）和参数。
+"""指令语法：把一句话对应到标准能力词表（本体契约）和参数。
 
-只认标准能力（ADR-0005：快脑的语法只对标准能力）。判断服务说契约外的话不算。
+只认标准能力。判断服务说契约外的话不算。
 
 - 转身 / 掉头是 180°，转一圈是 360°。
-- 方向说法按 ADR-0004 补充消歧：有"转"或单位是度 → `motion.rotate_relative`；"平移 / 横移 / 侧移 / 挪 / 靠" →
+- 方向说法按动词和单位消歧：有"转"或单位是度 → `motion.rotate_relative`；"平移 / 横移 / 侧移 / 挪 / 靠" →
   `motion.move_relative` 的 left / right；"往左 / 往右走 + 距离"拆成转 90° 再 forward；没动词也没单位的交慢脑。
 - 参数只从句子里的数值和单位抽（"1.5米"、"30度"、"半米"），抽不到就由能力描述符的默认值补（check_args）。
 - 语法认出来的都是明确的祈使句；问句、否定、多步由 rules.py 先拦，走到这里的不再判语气。
@@ -88,7 +88,7 @@ def parse(text: str) -> Want | None:
         distance = _distance(text)
         if distance is not None:
             args["distance_m"] = distance
-        # 没有横移能力就交慢脑，不改成转向：原地转 90° 不是用户说的"平移"（ADR-0004 方向表）
+        # 没有横移能力就交慢脑，不改成转向：原地转 90° 不是用户说的"平移"
         return Want("motion.move_relative", args, f"向{'左' if side == 'left' else '右'}横移")
     if _WALK_SIDE.search(text):
         side = _side(text)
@@ -99,7 +99,7 @@ def parse(text: str) -> Want | None:
                     {"direction": "counterclockwise" if side == "left" else "clockwise", "angle_deg": _DEFAULT_TURN},
                     "往左 / 往右走：先转 90°")
         walk = Want("motion.move_relative", {"direction": "forward", "distance_m": distance}, "再往前走")
-        # 没有转向的机器人改用横移（声明了的话），两样都没有交慢脑（ADR-0004 方向表下面那段）
+        # 没有转向的机器人改用横移（声明了的话），两样都没有交慢脑
         return Want("_two_step", {"steps": (turn, walk)}, "往左 / 往右走",
                     alternatives=(Want("motion.move_relative", {"direction": side, "distance_m": distance},
                                        "没有转向，改成横移"),))
@@ -138,8 +138,7 @@ _QUANTITY = re.compile(r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九�
 
 
 def spatial(text: str) -> tuple[bool, bool]:
-    """句子里有没有 (方向的说法, 带单位的数值)。快脑拿它核对判断服务选中的能力收不收这些（ADR-0004 补充
-    2026-11-11）。"""
+    """句子里有没有 (方向的说法, 带单位的数值)。快脑拿它核对判断服务选中的能力收不收这些。"""
     return _DIRECTION.search(text) is not None, _QUANTITY.search(text) is not None
 
 
@@ -158,7 +157,7 @@ _STOP = re.compile(r"停(?:下|下来|住|止|一下|一停)?(?![车场电])|站
                    r"|别走(?!过来|过去|向前|往前)")
 
 
-# 让机器人别说了、别再接着听（补充 2026-11-16）。只认整句：这些词夹在别的话里（"他让我闭嘴""安静的地方"）不算
+# 让机器人别说了、别再接着听。只认整句：这些词夹在别的话里（"他让我闭嘴""安静的地方"）不算
 _DISMISS = re.compile(
     r"(?:你|那你|好了|行了|好|行)?(?:就|先)?(?:可以)?"
     r"(?:退下|闭嘴|住口|住嘴|安静(?:一?点|一下|些)?|(?:别|不要|不用)再?(?:说话?|讲话?|吵|聊)|不聊|不说|没事|不用|待命)"
@@ -169,13 +168,13 @@ _DISMISS_FILLER = re.compile(r"[\s，。,.!！?？~～、；;：:]")
 def is_dismiss(text: str) -> bool:
     """"退下 / 闭嘴 / 安静 / 别说了 / 没事了"这类让机器人别说了、不用再听的整句话。
 
-    说了以后机器人回到等唤醒词的状态（仲裁器补充 2026-11-16）。和叫停不一样：不动正在做的动作。
+    说了以后机器人回到等唤醒词的状态。和叫停不一样：不动正在做的动作。
     """
     return _DISMISS.fullmatch(_DISMISS_FILLER.sub("", text)) is not None
 
 
 def is_stop(text: str) -> bool:
-    """"停下 / 别动 / 站住"这类不让动的话。判断服务没接时靠它确定性停下（ADR-0004 补充 2026-10-23）。
+    """"停下 / 别动 / 站住"这类不让动的话。判断服务没接时靠它确定性停下。
 
     独立口令在 direct_stop 判断。这里兼顾未接判断服务时的长句。
     """

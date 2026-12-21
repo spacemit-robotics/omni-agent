@@ -1,6 +1,6 @@
-"""任务记录（用户任务和条件任务）、条件评估与主动行为。见 ADR-0004「任务记录」「条件任务与主动行为」、ADR-0008。
+"""任务记录（用户任务和条件任务）、条件评估与主动行为。
 
-谁做了什么只记在这里（ADR-0008 第 2 条）：每次变化都给记忆写一条（records）并存一份快照（tasks 表），
+谁做了什么只记在这里：每次变化都给记忆写一条（records）并存一份快照（tasks 表），
 重启后还在。慢脑会话里没有的事（快脑做的、被核心取代或打断的）由调用方标 tell，随下一次 plan 带给慢脑。
 条件任务排在 v0.8。
 """
@@ -148,7 +148,7 @@ class Tasks(Component):
         return step
 
     def judge_done(self, task: Task, outcome: str, keys: list[str]) -> tuple[str | None, str]:
-        """慢脑的 done 只是申请，按任务记录第 5 条定终态。返回 (status, 拒绝原因)，status 为 None 表示拒绝。"""
+        """慢脑的 done 只是申请，由核心根据动作记录判定任务终态。返回 (status, 拒绝原因)，status 为 None 表示拒绝。"""
         if task.ended:
             return None, f"任务 {task.task_id} 已经结束（{task.state}）"
         pending = task.pending()
@@ -190,7 +190,7 @@ class Tasks(Component):
         self._changed(task, tell, note)
 
     def resume(self, task: Task, message: str) -> None:
-        """被打断、挂起的任务接着做（ADR-0004 补充 2026-11-05）：回到进行中，告诉慢脑哪些没做完。"""
+        """被打断、挂起的任务接着做：回到进行中，告诉慢脑哪些没做完。"""
         self._live(task)
         if task.state != INTERRUPTED:
             raise TaskError(f"任务 {task.task_id} 没被打断（{task.state}），不能接着做")

@@ -10,7 +10,7 @@
 - `context` → Intent 的 `state`（字符串原样；对象转成 JSON 文本）；
 - `yes_no` ↔ Intent 的 `noul`；`choice` 原样转；`score` 的概率 Intent 给的是按下标作键的对象，转成列表；
 - 引擎的 `action.act_probability` 和 `usage` 放进回复的 `x`，大脑不依赖。
-- 题目怎么出、门限多少不归这里（ADR-0004 快脑一节的补充）。
+- 题目怎么出、门限多少不归这里。
 
 串行：同一实例的 Intent 调用由引擎自己加锁，这里再加一层，保证回 `busy` 而不是无限排队。
 启动时先预热一次（实测首次调用 5.5～6.6 s），预热完才报 `ready`。

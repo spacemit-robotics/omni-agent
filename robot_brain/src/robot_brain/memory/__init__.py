@@ -1,4 +1,4 @@
-"""记忆：本地 SQLite，一个专用线程独占连接；事件循环写不等、读带超时。见 ADR-0008。
+"""记忆：本地 SQLite，一个专用线程独占连接；事件循环写不等、读带超时。
 
 - 写（record / save_task / planner_saw）：放进队列就返回。队列满了丢掉这条、记告警，不阻塞；
   唤醒即停、取消、续租不等记忆：不读，最多放一条进队列。
@@ -11,7 +11,7 @@
 
 表：
 - records：做过的、听到的、说过的，一行一条，只追加。planner=1 的是慢脑会话里没有的，随下一次 plan 带过去。
-- tasks：任务记录的快照（ADR-0004「任务记录」第 1 条），重启后还在；上次没结束的任务，启动时记作结果未知。
+- tasks：任务记录的快照，重启后还在；上次没结束的任务，启动时记作结果未知。
 - meta：慢脑已经收到的 records 游标（planner_cursor）。
 """
 
@@ -195,7 +195,7 @@ class Memory(Component):
     async def keep_frame(
         self, image: dict[str, Any], data: dict[str, Any], *, task: str | None = None
     ) -> dict[str, Any]:
-        """把看到的画面留下来（ADR-0008 补充 2026-11-05）：拷进 frames/、记一条 seen，返回留下来的那份的引用。
+        """把看到的画面留下来：拷进 frames/、记一条 seen，返回留下来的那份的引用。
 
         runtime 的帧目录只留最近几张，不拷过来过一会儿就没了。没有状态目录（只在内存里）就不拷，引用照旧。
         """

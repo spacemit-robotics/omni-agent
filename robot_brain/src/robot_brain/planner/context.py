@@ -1,4 +1,4 @@
-"""从会话日志推出模型看到的消息。见 ADR-0007 第 6、7、8 条。
+"""从会话日志推出模型看到的消息。
 
 布局：[系统提示词][历史……]，工具定义另由 tools.py 给，两者都固定不变。
 历史里：
@@ -112,7 +112,7 @@ def file_image_loader(max_side: int = 1024, quality: int = 80, max_bytes: int = 
     每步都要重组上下文：按 (路径, 修改时间, 大小) 缓存编码结果，同一帧不重复缩图编码。
     """
     try:
-        from PIL import Image  # 带编译扩展，按 ADR-0006 第 7 条随发布物带
+        from PIL import Image  # 仅缩放或转码时需要 vision 可选依赖
     except ImportError:
         Image = None
     cache: OrderedDict[tuple[str, int, int], str] = OrderedDict()

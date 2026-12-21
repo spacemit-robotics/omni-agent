@@ -1,4 +1,4 @@
-"""brain-planner 的配置：启动器从 deploy 的 TOML 生成的 JSON（ADR-0006 第 5 条、ADR-0007 第 11 条）。
+"""brain-planner 的配置：启动器从 deploy 的 TOML 生成的 JSON。
 
 只暴露 deploy 需要的：
 - robot（来自 [robot]）：机器人档案，进系统提示词；
@@ -6,7 +6,7 @@
 - limits（[planner.limits]）：每轮的时长、步数、唤醒次数，眼睛查询的超时；
 - skills（[[planner.skills]]，可选）：技能，一件事在这个现场的固定做法，进系统提示词；
 - context（[planner.context]，可选）：上下文预算和画面，回放实测后定，一般不改；
-- socket / state_dir：启动器按 ADR-0006 的固定位置填。
+- socket / state_dir：启动器按部署目录填写。
 其余参数（摘要退避、重复提醒次数等）是实现细节，留在各模块的 *Config 里，不暴露。
 
 上下文预算按模型窗口推算：硬上限不超过 窗口 − 输出上限 − 余量；没写的按默认值并随窗口缩小。
@@ -24,7 +24,7 @@ from robot_brain.planner.prompt import system_prompt
 from robot_brain.planner.tools import openai_tools
 from robot_brain.settings import build
 
-DEFAULT_SOFT = 48_000    # ADR-0007 第 8 条的初值
+DEFAULT_SOFT = 48_000
 DEFAULT_HARD = 64_000
 DEFAULT_RETAIN = 16_000
 FIXED_BUDGET = 8_000     # 系统提示词 + 工具定义
@@ -48,7 +48,7 @@ class Profile:
 
 @dataclass(frozen=True)
 class Skill:
-    """[[planner.skills]]：技能，一件事在这个现场的固定做法，进系统提示词（ADR-0007 补充 2026-12-15）。
+    """[[planner.skills]]：技能，一件事在这个现场的固定做法，进系统提示词。
 
     用户说的事对得上 when，慢脑就照 steps 做，用户不用每次把流程说一遍。它只是提示词里的一段话：能用的还是
     能力目录里那些，每一步照常过仲裁和限权。现场的地名、顺序写在 deploy 的配置里，大脑里不写。"""

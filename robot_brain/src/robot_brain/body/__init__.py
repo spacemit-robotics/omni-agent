@@ -2,7 +2,7 @@
 
 - 主连接：hello（状态、能力描述符）→ 获取租约 → 提交 / 取消动作 → 收事件。
 - 停止连接：另开一条，只发 stop 和查状态，不排在动作流量后面（S-4）。只读主连接上的事件，停止连接上的不重复处理。
-- 租约：能拿就拿（没锁存、控制权在大脑），每 ttl/4 续一次；连续续租失败把链路记为未知，拒绝运动（执行器第 2 条）。
+- 租约：能拿就拿（没锁存、控制权在大脑），每 ttl/4 续一次；连续续租失败把链路记为未知，拒绝运动。
 - 断开后按间隔重连；重连后从 hello 重新开始。
 """
 
@@ -198,7 +198,7 @@ class Body(Component):
         task.add_done_callback(self._runners.discard)
 
     async def _ask_views(self, conn: Connection) -> None:
-        """这台现在有哪些视角可以取图：进慢脑的状态快照（ADR-0004 补充 2026-11-11）。视角是 runtime 的配置，
+        """这台现在有哪些视角可以取图：进慢脑的状态快照。视角是 runtime 的配置，
         改了要重启 runtime，所以每次连上问一次就够；问不到当没有，取图时执行器还会再问。"""
         try:
             data = await conn.cmd("camera.views", {}, self.config.cmd_timeout_s)

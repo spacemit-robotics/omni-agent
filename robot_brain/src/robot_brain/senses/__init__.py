@@ -61,7 +61,7 @@ class Senses(Component):
         self.inbox.put("utterance", data)
 
     def wake(self, source: str = "hid", *, wake_id: int = 0, stamp_ns: int | None = None) -> None:
-        """唤醒即停：插到收件箱最前面。只有 kws / hid 会停（仲裁器第 1 条）。
+        """唤醒即停：插到收件箱最前面。只有 kws / hid 会停。
 
         stamp_ns：语音前端发出唤醒的时刻（它的单调时钟），听的门用它算唤醒窗口；没有就用本机收到的时刻。
         """

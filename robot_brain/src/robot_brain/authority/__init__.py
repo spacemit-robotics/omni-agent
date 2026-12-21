@@ -1,4 +1,4 @@
-"""限权：按来源和风险等级决定执行、确认或拒绝。见 ADR-0004「限权」。"""
+"""限权：按来源和风险等级决定执行、确认或拒绝。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 EXECUTE, CONFIRM, DENY = "execute", "confirm", "deny"
 
-# 来源 → 风险等级 → 决定（ADR-0004 限权表）。主动行为另有"不走动"的限制，见 check。
+# 来源 → 风险等级 → 决定。主动行为另有"不走动"的限制，见 check。
 _TABLE: dict[str, dict[str, str]] = {
     "fast": {"normal": EXECUTE, "elevated": DENY, "high": DENY},
     "planner": {"normal": EXECUTE, "elevated": CONFIRM, "high": CONFIRM},

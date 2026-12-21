@@ -1,8 +1,8 @@
-# 耳朵
+# 语音输入
 
-感官契约的一部分，0.1.0 草案。传输、信封和通用义务见 [contracts/envelope](../envelope/README.md)。字段和语义以本文为准，消息格式见 [schema/ears.json](schema/ears.json)；提供方可以多发字段，大脑忽略不认识的。任何语音前端实现了本文和[嘴](mouth.md)就能直连大脑。
+服务端遵循[信封 v1](../envelope/README.md)和[语音控制握手](README.md#控制连接)，消息格式见 [ears.json](schema/ears.json)。同一条连接也提供[播报](mouth.md)。
 
-连上即订阅，没有订阅指令；所有事件推给每个连接。`hello` 的 `state` 带 `wake_id`（当前唤醒会话，0 = 没有）和 `hearing`（见下文收音存活）。同一条连接也是嘴时，`state` 同时带嘴的字段。
+控制连接建立后自动订阅事件。`hello.data.state` 和 `status` 回复都要包含 `role`、`hearing`、`wake_id` 及播报状态。角色按实际授权报告，只有 `controller` 能承担大脑的语音控制通道。
 
 | 指令 | args | 回复 data | 说明 |
 |---|---|---|---|
@@ -31,7 +31,7 @@
 
 | `source` | 含义 | 大脑 |
 |---|---|---|
-| `kws` | 本机关键词唤醒（说唤醒词） | 安全停止：取消动作并核实停下（[ADR-0004](../../docs/adr/0004-大脑内部结构.md) 仲裁器第 1 条） |
+| `kws` | 本机关键词唤醒（说唤醒词） | 优先取消动作并核实结果，见[停止流程](../../docs/architecture/README.md#控制权和停止) |
 | `hid` | 唤醒按键：机身按钮、遥控或手机上的唤醒键 | 同上 |
 | `bus` | 订阅方自己发 `wake` 指令引起的 | 不停 |
 
@@ -41,9 +41,9 @@
 
 连接还在不等于听得见：USB 声卡复位后采集流可能静默停住，进程和连接都还在，唤醒词再也触发不了。所以提供方要盯着采集，太久没有音频（建议 1 s）就发 `hearing`（`ok=false`），恢复了发 `ok=true`；`hello` 的 `state` 和 `status`（见[嘴](mouth.md)）的回复里也带 `hearing`。
 
-大脑把 `ok=false` 当作和断开一样：唤醒即停这条路断了，不能动，正在动的取消（[ADR-0004](../../docs/adr/0004-大脑内部结构.md) 2026-10-21 补充）。
+大脑把 `ok=false` 当作和断开一样：唤醒即停这条路断了，不能动，正在动的取消。
 
-所有语音服务都必须在 `hello.data.state` 报告 `role = "controller"` 和布尔值 `hearing`。只允许播报的客户端也可能收到收音事件，不能据此认定能够通过唤醒叫停。
+`hearing` 必须是布尔值。只允许播报的客户端也可能收到收音事件，不能据此认定具有控制权限。
 
 ## 一致性用例
 
@@ -51,6 +51,6 @@
 |---|---|---|
 | SE-1 | 说唤醒词 | `wake.source=kws` |
 | SE-2 | 按唤醒键 | `wake.source=hid` |
-| SE-3 | 订阅方发 `wake` 指令 | `wake.source=bus` |
+| SE-3 | 控制方发 `wake` 指令 | 支持时 `wake.source=bus`，不支持时回复 `unsupported` |
 | SE-4 | 播报中唤醒 | `wake.interrupted=true`，并有 `barge_in`（`by=wake`） |
 | SE-5 | 采集停了（拔掉麦克风、声卡复位） | 几秒内发 `hearing`（`ok=false`）；之后的 `hello` 和 `status` 里 `hearing=false`，直到恢复 |

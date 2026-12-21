@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "信封 v1（感官契约、本体契约、判断服务契约、大脑核心与慢脑共用）",
-  "description": "每行（Unix 套接字）或每个文本帧（WebSocket）一条。未知字段忽略，所以不设 additionalProperties: false。",
+  "description": "本机 Unix 域套接字每行一条 JSON 消息。未知字段忽略，所以不设 additionalProperties: false。",
   "oneOf": [
     {
       "$ref": "#/$defs/hello"

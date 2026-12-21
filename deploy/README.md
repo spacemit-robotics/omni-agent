@@ -1,6 +1,6 @@
 # deploy
 
-每台机器人用一份 `robot.toml` 选择本体、插件和大脑参数。Python wheel 和 deb 共用启动器、配置字段和协议，详见 [ADR-0006](../docs/adr/0006-交付与部署.md)。
+每台机器人用一份 `robot.toml` 选择本体、插件和大脑参数。Python wheel 和 deb 共用启动器、配置字段和协议，交付边界见[架构设计](../docs/architecture/README.md)。
 
 | 文件 | 内容 |
 |---|---|
@@ -101,7 +101,7 @@ sudo -u omni-agent /usr/bin/omni-agent chat
 - **套接字和数据目录**由启动器按固定位置填（`/run/omni-agent/<名字>.sock`、`/var/lib/omni-agent/`），配置里写了会报错。
 - **还没接**：持续视觉插件（顶层 `[vision]`、`camera_owner`）、显示、MCP 工具，配置里出现就不通过。接的时候：相机等独占设备要声明所有者，MCP 工具逐个声明白名单和风险等级、会让机器人动的不能出现。
 - **密钥和站点数据不进 git**：key 在 `secrets.env`，token、地图、地点名在设备上或 runtime 里。
-- 各进程那几段的字段定义和校验在各进程自己的代码里（慢脑：`robot_brain/src/robot_brain/planner/config.py`；核心：`robot_brain/src/robot_brain/core.py` 的 `CoreConfig`），启动器的 `check` 把拆出来的 JSON 交给各进程的 `--check`，自己只做跨进程的校验（ADR-0006 补充 2026-10-20）。
+- 各进程那几段的字段定义和校验在各进程自己的代码里（慢脑：`robot_brain/src/robot_brain/planner/config.py`；核心：`robot_brain/src/robot_brain/core.py` 的 `CoreConfig`），启动器的 `check` 把拆出来的 JSON 交给各进程的 `--check`，自己只做跨进程的校验。
 
 ### 纯文字交互
 
@@ -193,8 +193,8 @@ model = "<模型名>"
 context_window = 131072           # 上下文窗口；预算按它推算，硬上限 ≤ 窗口 − 输出上限 − 余量
 max_output_tokens = 8192          # 每次请求的输出上限（含推理），不超过厂商允许的最大值
 vision = false                    # 能不能直接看图；眼睛查询的画面只给慢脑自己看（核心不描述），要看图就得开
-keep_warm_s = 15                  # 每隔这么久在到厂商的连接上发一次小请求把它留住，提问时不用再查域名、握手；0 不做（ADR-0007 补充 2026-11-12）
-first_byte_timeout_s = 8          # 请求发出去这么久没有任何回音就换一条新连接重试（ADR-0007 补充 2026-11-15）
+keep_warm_s = 15                  # 每隔这么久在到厂商的连接上发一次小请求把它留住，提问时不用再查域名、握手；0 不做
+first_byte_timeout_s = 8          # 请求发出去这么久没有任何回音就换一条新连接重试
 give_up_after_s = 30              # 一次提问连重试在内过了这么久还没成就不再试，机器人说没办成
 api_key_env = "LLM_API_KEY"       # 只写变量名；key 放 /etc/omni-agent/secrets.env
 
@@ -207,7 +207,7 @@ max_steps = 40
 max_wakes = 30
 query_timeout_s = 30              # 眼睛查询走本机还是远端，差别很大
 
-# [[planner.skills]] 可选，可以写多条：技能，一件事在这个现场的固定做法，进慢脑的系统提示词（ADR-0007 补充 2026-12-15）。
+# [[planner.skills]] 可选，可以写多条：技能，一件事在这个现场的固定做法，进慢脑的系统提示词。
 # 用户说的事对得上 when，慢脑就照 steps 做，不用每次把流程说一遍。能用的还是能力目录里的动作和已经标好的地名，
 # 每一步照常过确认和限权；一轮的时长照样受 [planner.limits] max_round_s 管，流程长就把它调大。
 # name = "找会议室"
@@ -237,7 +237,7 @@ judge_timeout_s = 1               # 一句话最多等判断服务多久，超�
 judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么高才采信
 # beyond：这台机器人标准词表以外的动作怎么说（跳、空翻……）。句子里有这些词就交慢脑，免得快脑只认出同一句里的
 # 方向（"向前跳一下"成了往前走）。随机器人变，写在它的模板里；不写就没有这条。词本身不能是快脑认得的指令，
-# 否则核心不启动（ADR-0004 补充 2026-11-12）。
+# 否则核心不启动。
 # beyond = ["跳", "空翻", "倒立"]
 # judge_socket 由启动器按判断插件配置填写。
 # judge_labels 是两个作用：这张表就是 S1 的白名单，只有列出来的能力由快脑决定，
@@ -254,17 +254,17 @@ judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么�
 "body:wave" = "打招呼"
 # 听错表：语音识别稳定地把某句指令听成别的字时，左边写听成的写法，右边写它其实是哪句。整句去掉标点后和
 # 左边完全一样才换；只管快脑，交慢脑的仍是原句。左边不能是快脑本来认得的指令，右边必须是快脑认得的说法，
-# 否则核心不启动（ADR-0004 补充 2026-11-12）。
+# 否则核心不启动。
 [core.fast.misheard]
 "好下" = "趴下"
 
-[core.memory]                     # 记忆（ADR-0008）：存在 /var/lib/omni-agent/core/memory.db
+[core.memory]                     # 记忆：存在 /var/lib/omni-agent/core/memory.db
 keep_days = 30                    # 做过的、听到的、说过的留多少天；10 万条约 30 MB，按存储空间配
 
 [core.lines]                      # 核心自己说的固定的话，随语言；不写用中文默认值
 thinking = "我想一下。"
 planner_offline = "我现在想不了复杂的事，等一下再试试吧。"
-resume = "刚才的事还没做完，要接着做吗？"   # 唤醒打断的巡航这类任务挂起，插进来的事做完后问（ADR-0004 补充 2026-11-05）
+resume = "刚才的事还没做完，要接着做吗？"   # 唤醒打断的巡航这类任务挂起，插进来的事做完后问
 
 [core.exclude]                    # 来源 → 不许它发起的能力 id（在限权表之上再排除）
 planner = []
@@ -278,13 +278,13 @@ planner = []
 
 规范在 [contracts/body](../contracts/body/README.md)（消息和语义）、[contracts/safety](../contracts/safety/README.md)（本体安全义务）、[contracts/envelope](../contracts/envelope/README.md)（传输）。只对着规范实现，不引用 `robot_brain`；用什么语言随意，传输是 Unix 套接字上每行一个 JSON，runtime 是服务端。
 
-- 连上先发 `hello`：契约版本、状态快照、能力描述符。
+- 在主连接和停止连接上分别发送 `hello`，包含契约版本、同一设备和启动标识、完整状态与能力描述符。必选与可选项见[接入规范](../contracts/README.md)。
 - 租约、动作（`action_key` 幂等，结束带效果核验）、停止（锁存，解锁只走操作员入口）。
 - 控制权什么时候交给大脑由 runtime 自己定（例如 Go2 遥控切到 AI 档），大脑只看状态里的 `owned`；遥控、厂商 App 抢回控制时作废 epoch、取消动作。
 - 本体安全全在 runtime 里：运动命令过闸门、停止时停下所有运动来源；大脑的限权替代不了它。
 - 能力尽量对上标准词表（`motion.move_relative`、`posture.sit` 等）：快脑的语法只认标准能力，说"往前走两米"能直接做；自定义能力（比心、开门）只有慢脑能用，靠描述符的 `title`、`description` 来选，按 `deploy` 的语言写。
 
-写完用 `omni-agent conformance body` 跑契约里的一致性用例自测，见下面「一致性用例」；runtime 要留一个测试模式（假驱动、测试口）。
+先按[模拟本体验证步骤](../runtimes/README.md#验证模拟本体)了解测试工具，再为自己的本体准备隔离的假驱动和测试口，使用 `omni-agent conformance body --strict` 验证覆盖范围。
 
 ### 2. 选接法
 
@@ -415,7 +415,7 @@ ready_timeout_s = 60                  # 加载模型要多久（Intent 加载加
 ```
 
 - 判断服务无状态，执行器只起一次；JG-6 要看模型加载中那段时间，单独重起一次，连上时已经就绪（先加载完再开套接字，我们的 Intent 插件就是这样）就跳过。
-- 一致性用例只查契约：格式、错误码、概率合法、无状态。答得准不准要在自己的句子上评测，特别是会不会选"以上都不是"（ADR-0004 快脑补充 2026-10-24）。
+- 一致性用例只查契约：格式、错误码、概率合法、无状态。答得准不准要在自己的句子上评测，特别是会不会选"以上都不是"。
 - `deploy/tests/judge_target.py` 是执行器自测用的最小判断服务，也可以照着写。
 
 ## 开发

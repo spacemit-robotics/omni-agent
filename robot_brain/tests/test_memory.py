@@ -1,4 +1,4 @@
-"""记忆（ADR-0008）：SQLite 在专用线程里，写不等、读带超时，坏了也不拖住事件循环。"""
+"""记忆：SQLite 在专用线程里，写不等、读带超时，坏了也不拖住事件循环。"""
 
 import asyncio
 import shutil
@@ -59,7 +59,7 @@ class QueryTest(MemoryCase):
         self.assertTrue(all("time" in i for i in items))
         items, _ = await m.query(kinds=["action"], task="t1")
         self.assertEqual([i.get("state") for i in items], [None, "failed"])
-        # 两个字的中文词：trigram 全文索引查不到，LIKE 查得到（ADR-0008 实测）
+        # 两个字的中文词：trigram 全文索引查不到，LIKE 查得到
         items, _ = await m.query(keywords=["椅子"])
         self.assertEqual([i["kind"] for i in items], ["heard", "said"])
         items, _ = await m.query(keywords=["椅子", "门口"])

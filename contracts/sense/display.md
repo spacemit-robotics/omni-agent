@@ -1,6 +1,6 @@
-# 显示
+# 显示（设计草案）
 
-感官契约的一部分，0.1.0 草案。传输、信封和通用义务见 [contracts/envelope](../envelope/README.md)；消息格式见 [schema/display.json](schema/display.json)。
+> 尚未接入核心，不属于本版服务验收项。当前支持范围见[接入规范](../README.md)，规划见[路线图](../../docs/roadmap.md)。 草案格式见 [display.json](schema/display.json)。
 
 ## 范围
 

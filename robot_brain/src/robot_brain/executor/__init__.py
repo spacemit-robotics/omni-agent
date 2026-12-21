@@ -1,14 +1,14 @@
-"""执行器：调 runtime 和 MCP 的唯一出口，取消确认、核验、失败处理。见 ADR-0004「执行器」。
+"""执行器：向本体提交动作的唯一出口，取消确认、核验、失败处理。
 
-- 动作序列（ADR-0004 慢脑接口补充 2026-10-20）：按顺序一步步提交；某一步没成功或效果被测量否定，
-  后面的步骤以 canceled / sequence_aborted 结束。含运动的序列同一时间只有一段（执行器第 1 条）。
+- 动作序列：按顺序一步步提交；某一步没成功或效果被测量否定，
+  后面的步骤以 canceled / sequence_aborted 结束。含运动的序列同一时间只有一段。
   做到一半听不到唤醒了（语音前端断开、收音停了），后面的运动步骤以 canceled / voice_lost 结束，不再提交。
 - 每一步开始、结束都投回收件箱（step.start / step.end），由仲裁器记任务、说 announce、通知慢脑。
-- 取消（唤醒、抢占）：发 action.cancel，等 runtime 确认结束；超时没确认就升级为本体契约的 stop（执行器第 4 条）。
+- 取消（唤醒、抢占）：发 action.cancel，等 runtime 确认结束；超时没确认就升级为本体契约的 stop。
   runtime 回 not_interruptible（这个动作现在停不下来，硬件要把它做完）不算没确认：不升级 stop，等它自己做完，
-  后面的步骤照样取消，抢占它的新序列等它做完再提交；过了它说的时间还没结束才升级（ADR-0004 补充 2026-11-16）。
-- 核验：按本体契约「效果核验」复查 runtime 给的 verdict，不满足的按 unverified（执行器第 5 条）。
-- 结果未知：同一个 key 查 action.get 或原样重提交，不换 key（执行器第 9 条）。
+  后面的步骤照样取消，抢占它的新序列等它做完再提交；过了它说的时间还没结束才升级。
+- 核验：按本体契约「效果核验」复查 runtime 给的 verdict，不满足的按 unverified。
+- 结果未知：同一个 key 查 action.get 或原样重提交，不换 key。
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ class Executor(Component):
         self._keys = itertools.count(1)
         self.sequences: list[Sequence] = []
         self._ends: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        self.unresolved: set[str] = set()   # 结果未知的动作：弄清之前不提交别的运动（执行器第 9 条）
+        self.unresolved: set[str] = set()   # 结果未知的动作：弄清之前不提交别的运动
         self.running_on: set[str] = set()   # 取消被拒（not_interruptible）、还在自己做完的动作
         self.progress: dict[str, dict[str, Any]] = {}
         self.listeners: list[Callable[[str], None]] = []  # 本体状态、连接变化（仲裁器据此推快照），不交出本体连接
@@ -185,7 +185,7 @@ class Executor(Component):
         return list(self.body.views)
 
     async def capture(self, view_id: str | None = None) -> dict[str, Any]:
-        """取一帧（ADR-0004 补充 2026-11-05）：没有视觉插件，由本体的 camera.* 提供。不动，不占运动互斥，
+        """取一帧：没有视觉插件，由本体的 camera.* 提供。不动，不占运动互斥，
         锁存时照样能取。
 
         没给视角用 camera.views 的第一个。返回 camera.capture 的那一帧；拒绝抛 RemoteError，没回复抛 Unknown。
@@ -206,7 +206,7 @@ class Executor(Component):
 
     def run(self, task_id: str, steps: list[Planned], tag: dict[str, Any] | None = None, *,
             preempt: bool = False) -> Sequence:
-        """开始执行一段。已有运动序列时，preempt=True 先取消它、runtime 确认停下后再提交（执行器第 3 条），
+        """开始执行一段。已有运动序列时，preempt=True 先取消它、runtime 确认停下后再提交，
         否则报错（调用方应先回 busy）。"""
         seq = Sequence(task_id, steps, dict(tag or {}))
         old = self.motion_sequence() if seq.motion else None
@@ -372,7 +372,7 @@ class Executor(Component):
             limit = self.config.end_grace_s
 
     async def _reconcile(self) -> None:
-        """重连后按动作 key 对账（执行器第 8 条）：断开期间结束的补上结果，runtime 没有的按结果未知结束。"""
+        """重连后按动作 key 对账：断开期间结束的补上结果，runtime 没有的按结果未知结束。"""
         for key, fut in list(self._ends.items()):
             if fut.done():
                 continue

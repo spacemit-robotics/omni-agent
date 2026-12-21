@@ -1,4 +1,4 @@
-"""慢脑的工具循环。见 ADR-0007 第 2–5、9 条。
+"""慢脑的工具循环。
 
 一轮规划：
 1. 核心发 plan → 记下快照和输入 → 调模型；
@@ -49,7 +49,7 @@ def _weekday(when: Any) -> str:
 
 
 def _where(location: Any) -> str:
-    """plan 带来的 location → "现在的位置：……"（每轮输入开头的一行，ADR-0004 补充 2026-11-13）；没带、认不出给空串。"""
+    """plan 带来的 location → "现在的位置：……"（每轮输入开头的一行）；没带、认不出给空串。"""
     if not isinstance(location, dict):
         return ""
     if location.get("known") is not True:

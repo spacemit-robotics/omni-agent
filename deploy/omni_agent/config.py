@@ -1,4 +1,4 @@
-"""本机配置：读 robot.toml、合并包里的模板，拆成各进程自己的那份（ADR-0006 第 5 条和补充）。
+"""本机配置：读 robot.toml、合并包里的模板，拆成各进程自己的那份。
 
 各进程那几段的字段和校验在各进程自己的代码里（`--check`），这里只做：
 - 合并：本机配置里写了的覆盖模板（表逐层合并，其余整个替换）；
@@ -27,14 +27,14 @@ USER = "omni-agent"                    # 服务用户和它的组
 TEMPLATES = Path(__file__).parent / "templates"
 RUNTIME_ENTRY_POINTS = "omni_agent.runtimes"   # 本体 runtime 包注册的入口点组
 STOP_SOURCES = ("remote", "estop", "app")       # 遥控、硬件急停、App 停止
-ORDER = ("runtime", "judge", "core", "planner")  # 启动顺序（ADR-0006 第 3 条）
+ORDER = ("runtime", "judge", "core", "planner")  # 启动顺序
 KNOWN = {"plugins", "template", "interaction", "stop_sources", "robot", "runtime", "planner", "core"}
 NOT_YET = {"vision": "视觉", "camera_owner": "视觉", "display": "显示", "mcp": "MCP 工具"}
 
 
 @dataclass(frozen=True)
 class Paths:
-    """固定位置（ADR-0006）。root 只给开发和测试用：整套目录挪到别处。"""
+    """固定位置。root 只给开发和测试用：整套目录挪到别处。"""
 
     root: Path = Path("/")
 
@@ -271,7 +271,7 @@ def plan(cfg: dict[str, Any], paths: Paths) -> Plan:
             problems.append("文字模式没有语音唤醒，请去掉 robot.wake_word")
         warnings.append("文字模式没有唤醒即停。请实测独立停止装置，使用 omni-agent chat 连接，/stop 叫停")
     elif not voice:
-        problems.append('语音模式要能唤醒即停（ADR-0004），需要配置 [plugins.voice]。'
+        problems.append('语音模式要能唤醒即停，需要配置 [plugins.voice]。'
                         '仅文字交互请显式写 interaction = "text"')
     core = table("core")
     fast = core.get("fast", {})

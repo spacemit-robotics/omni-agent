@@ -336,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         args.root = args.root.resolve()
     paths = Paths(args.root)
     site = getattr(args, "config", None) or paths.site
-    if args.cmd in ("check", "run") and Path(".env").is_file():  # 开发机的密钥（ADR-0006 补充 2026-10-20）
+    if args.cmd in ("check", "run") and Path(".env").is_file():  # 开发机的密钥
         for key, value in read_env(Path(".env")).items():
             os.environ.setdefault(key, value)
     if args.cmd == "enable" and args.root == Path("/") and os.geteuid() != 0:

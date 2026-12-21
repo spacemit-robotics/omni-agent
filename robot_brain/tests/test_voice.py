@@ -107,7 +107,7 @@ class MouthTest(VoiceCase):
 
 
 class ConfirmClockTest(VoiceCase):
-    """确认的超时从问句播完算起（ADR-0004 限权补充 2026-11-12）。测试里超时是 1.0 s。"""
+    """确认的超时从问句播完算起。测试里超时是 1.0 s。"""
 
     async def ask_to_jump(self, say_s):
         self.voice.say_s = say_s
@@ -152,7 +152,7 @@ class ConfirmClockTest(VoiceCase):
 
 
 class FillerTest(VoiceCase):
-    """兜底话（"我想一下"）只在嘴空着时说（ADR-0004 仲裁器补充 2026-10-20，补充 2026-11-11）。"""
+    """兜底话（"我想一下"）只在嘴空着时说。"""
 
     async def test_no_filler_while_the_mouth_is_still_speaking(self):
         # 长播报期间追加兜底提示会挤占后续结果的播报时间。
@@ -204,7 +204,7 @@ class GateTest(VoiceCase):
         task = await self.finished()
         self.assertEqual(task.utterance["text"], "那出去走走吧")
 
-    # ---- 退下 / 闭嘴：回到等唤醒（补充 2026-11-16）----
+    # ---- 退下 / 闭嘴：回到等唤醒----
 
     async def test_dismiss_closes_the_followup_window_until_the_next_wake(self):
         """退下后关闭追问窗口，等下一次唤醒。"""

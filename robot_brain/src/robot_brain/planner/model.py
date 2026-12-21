@@ -1,4 +1,4 @@
-"""模型客户端：OpenAI 兼容的 Chat Completions，流式。见 ADR-0007 第 1、9 条。
+"""模型客户端：OpenAI 兼容的 Chat Completions，流式。
 
 只有这里和厂商打交道。厂商专属的优化（例如文件接口复用图片）以后也放在这一层，不进循环。
 配置（地址、模型、窗口、超时等）是 deploy 的 [planner.model]，定义在 config.py。
@@ -128,7 +128,7 @@ def _classify(status: int, body: str, headers: dict[str, str]) -> ModelError:
 
 
 class OpenAIChatModel:
-    """OpenAI 兼容 /chat/completions。用 httpx（纯 Python，ADR-0006 第 7 条随发布物带）。"""
+    """OpenAI 兼容 /chat/completions。用 httpx（Python 客户端）。"""
 
     def __init__(self, config: ModelConfig, retry: RetryPolicy | None = None) -> None:
         self.config = config

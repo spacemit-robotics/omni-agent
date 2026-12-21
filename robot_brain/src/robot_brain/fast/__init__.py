@@ -1,19 +1,19 @@
-"""快脑：规范化、规则拦截、语法抽数值，可选接判断服务（contracts/judge，例如 Intent）。见 ADR-0004「快脑」。
+"""快脑：规范化、规则拦截、语法抽数值，可选接判断服务（contracts/judge，例如 Intent）。
 
-一句话的处理顺序（ADR-0004 快脑第 1～9 条、补充 2026-10-23）：
+一句话的处理顺序：
 
 1. 规范化：中文数字和单位换成数值（"左转三十度" → "左转30度"）。
 2. 整句明确叫停就直接停。其余先做规则拦截：多步、条件、时间、问句、转述 → 交慢脑。这些判断服务表达不了，规则是确定性的。
 3. 接了判断服务：问它"做什么"，选项是白名单里快脑能执行的加"停下"和"以上都不是"。
    语法已经认出是白名单外的事（去某个地方、两步里有一步不在白名单）就不问，直接交慢脑。
    - 选中哪个能力就执行哪个，语法只负责从句子里抽数值；句子里有方向或带单位的数值、选中的能力却不收，
-     交慢脑（补充 2026-11-11）；
+     交慢脑；
    - 答"停下"就停；
    - 答"以上都不是"就交慢脑；
    - 没有答案（没接、超时、忙、没就绪）退回语法，语法认不出就交慢脑。
 4. 没接判断服务：语法认标准能力，加一条叫停（"停下 / 别动 / 站住"）。
 
-第 1 步之前先过听错表（补充 2026-11-12）：整句对上表里的写法就换成它对应的说法，再照上面的顺序判。
+第 1 步之前先过听错表：整句对上表里的写法就换成它对应的说法，再照上面的顺序判。
 
 否定和犹豫在接了判断服务之后不拦（例如"先别往前走"），没接时规则拦下交慢脑。
 
@@ -113,12 +113,12 @@ class FastBrain(Component):
                  beyond: list[str] | None = None) -> None:
         self.catalog = catalog
         self.judge = judge
-        # 选项的措辞由 deploy 按能力配（ADR-0004 补充 2026-10-23）；没配的用能力标题。
+        # 选项的措辞由 deploy 按能力配；没配的用能力标题。
         # 两个保留键：STOP_LABEL / NONE_LABEL。
         self.labels = dict(labels or {})
-        # 听错表（补充 2026-11-12）：识别稳定地把某句指令听成的写法 → 它其实是哪句。按去掉标点的整句对
+        # 听错表：识别稳定地把某句指令听成的写法 → 它其实是哪句。按去掉标点的整句对
         self.misheard = {bare(heard): meant for heard, meant in (misheard or {}).items()}
-        # 这台机器人标准词表以外的动作词（补充 2026-11-12）：句子里有就交慢脑。长的在前，原因里记的是最具体的那个
+        # 这台机器人标准词表以外的动作词：句子里有就交慢脑。长的在前，原因里记的是最具体的那个
         self.beyond = tuple(sorted({bare(w) for w in beyond or ()}, key=lambda w: (-len(w), w)))
 
     def _heard(self, text: str) -> str:
@@ -233,7 +233,7 @@ class FastBrain(Component):
         return any(c.standard_id == want.standard_id for c in self.catalog.items.values())
 
     def _ways(self, want: grammar.Want) -> tuple[grammar.Want, ...]:
-        """主选，加上机器人没有主选时才退的 alternatives（ADR-0004：没有转向的改用横移）。
+        """主选，加上机器人没有主选时才退的 alternatives（例如本体只支持横移时的替代动作）。
         机器人有、只是白名单不收或此刻不能用的，不退：交慢脑照主选做，不换一种做法。"""
         return (want,) if self._has(want) else (want, *want.alternatives)
 
@@ -295,7 +295,7 @@ class FastBrain(Component):
         """没有答案（或者答案不可信）：照不接判断服务时的路子重新判一遍，不能只拿语法抽出的动作去做。
 
         接了判断服务时否定、犹豫不在规则这层拦，叫停也交给它选；没了它，这些都要回到规则和关键词：
-        "不要往前走"交慢脑，"停下"确定性停下（ADR-0004 补充 2026-10-23）。
+        "不要往前走"交慢脑，"停下"确定性停下。
         """
         done = self._decide(decision.text, ask=False)
         if done.kind in (ACT, STOP) or not why:

@@ -1,4 +1,4 @@
-"""运维记录：本地 JSONL。见 ADR-0004「运维」。"""
+"""运维记录：本地 JSONL。"""
 
 from __future__ import annotations
 
