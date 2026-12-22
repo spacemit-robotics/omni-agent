@@ -750,6 +750,143 @@ class LocalCommandTest(CoreCase):
         self.assertFalse(self.rt.submitted)
 
 
+class ScopedCancellationTest(CoreCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.arb = self.core.arbiter
+        self.arb.fast = FastBrain(self.core.catalog)
+        self.hear = self.core.senses.hear
+        commands = {"结束平移": "body:move_relative", "结束转向": "body:rotate_relative"}
+        config = core_mod.load_config({"fast": {"cancel_commands": commands}})
+        self.arb.config.cancel_commands = config.fast.cancel_commands
+
+    def hold_action(self, cid):
+        """用事件控制假本体的完成时刻，不靠板端调度速度复现竞争。"""
+        release = asyncio.Event()
+        execute = self.rt._execute
+
+        async def held(action):
+            if action.cap_id == cid:
+                await release.wait()
+            await execute(action)
+
+        self.rt._execute = held
+        return release
+
+    async def test_cancel_future_step_keeps_current_motion(self):
+        release = self.hold_action("rotate_relative")
+        self.hear("往左走两米")
+        await self.until(lambda: self.rt.motion_active())
+        try:
+            self.hear("结束平移")
+            await self.until(lambda: not len(self.arb.inbox))
+        finally:
+            release.set()
+        await self.until(lambda: self.task.ended)
+        self.assertEqual([cid for _, cid, _ in self.rt.submitted], ["rotate_relative"])
+        turn, move = self.task.steps.values()
+        self.assertEqual(turn.state, "succeeded")
+        self.assertEqual((move.started, move.state, move.code), (False, "canceled", "user_cancel"))
+        self.assertFalse(self.rt.stops)
+
+    async def test_cancel_waiting_sequence_before_first_step(self):
+        release = self.hold_action("sit")
+        self.rt.uninterruptible["sit"] = 2.0
+        self.hear("坐下")
+        await self.until(lambda: self.rt.motion_active())
+        try:
+            self.hear("往左走两米")
+            await self.until(lambda: self.arb.config.lines.queued in self.said)
+            queued = self.task
+            self.hear("结束转向")
+            await self.until(lambda: not len(self.arb.inbox))
+        finally:
+            release.set()
+        await self.until(lambda: queued.ended)
+        self.assertEqual([cid for _, cid, _ in self.rt.submitted], ["sit"])
+        self.assertEqual([(s.started, s.state, s.code) for s in queued.steps.values()],
+                         [(False, "canceled", "user_cancel")] * 2)
+        self.assertFalse(self.rt.stops)
+
+    async def test_completed_step_is_not_a_cancel_target(self):
+        release = self.hold_action("move_relative")
+        self.hear("往左走两米")
+        await self.until(lambda: len(self.rt.submitted) == 2)
+        try:
+            self.hear("结束转向")
+            await self.until(lambda: not len(self.arb.inbox))
+            self.assertIn("我没有在执行这项动作。", self.said)
+        finally:
+            release.set()
+        await self.until(lambda: self.task.ended)
+        self.assertEqual([s.state for s in self.task.steps.values()], ["succeeded", "succeeded"])
+
+    async def cancel_during_judgment(self, text, choice):
+        self.rt.delays["move_relative"] = 5
+        self.hear("往前走一米")
+        await self.until(lambda: self.rt.motion_active())
+        judge = GateJudge(choice)
+        self.arb.fast = FastBrain(self.core.catalog, judge)
+        self.hear(text)
+        await asyncio.wait_for(judge.asked.wait(), 2)
+        try:
+            self.hear("结束平移")
+            await self.until(lambda: self.arb.config.lines.canceled in self.said)
+        finally:
+            judge.release.set()
+        await self.until(lambda: not self.arb.consulting)
+
+    async def test_active_cancel_preserves_late_stop(self):
+        await self.cancel_during_judgment("赶快停下", "停下")
+        await self.until(lambda: self.arb.config.lines.stopped in self.said)
+        self.assertFalse(self.rt.motion_active())
+
+    async def test_active_cancel_preserves_unrelated_judgment(self):
+        await self.cancel_during_judgment("向右转", self.core.catalog.get("body:rotate_relative").title)
+        await self.until(lambda: len(self.rt.submitted) == 2)
+        self.assertEqual(self.rt.submitted[-1][1], "rotate_relative")
+
+    async def test_active_cancel_filters_same_judgment_once(self):
+        await self.cancel_during_judgment("往前走两米", self.core.catalog.get("body:move_relative").title)
+        self.assertEqual(self.said.count(self.arb.config.lines.canceled), 1)
+        self.assertEqual(len(self.rt.submitted), 1)
+        self.assertFalse(self.rt.motion_active())
+        self.assertFalse(self.model.by("planning"))
+
+    async def test_matching_judgment_cannot_acknowledge_a_pending_cancel(self):
+        release = self.hold_action("move_relative")
+        self.hear("往前走一米")
+        await self.until(lambda: self.rt.motion_active())
+        judge = GateJudge(self.core.catalog.get("body:move_relative").title)
+        self.arb.fast = FastBrain(self.core.catalog, judge)
+        try:
+            self.hear("往前走两米")
+            await asyncio.wait_for(judge.asked.wait(), 2)
+            self.hear("结束平移")
+            await self.until(lambda: any(a.canceled.is_set() for a in self.rt.motion_active()))
+            judge.release.set()
+            await self.until(lambda: not self.arb.consulting)
+            self.assertNotIn(self.arb.config.lines.canceled, self.said)
+        finally:
+            release.set()
+        await self.until(lambda: self.arb.config.lines.canceled in self.said)
+        self.assertEqual(len(self.rt.submitted), 1)
+
+    async def test_completed_during_cancel_is_not_reported_as_canceled(self):
+        release = self.hold_action("move_relative")
+        self.rt.hang_cancel = True
+        self.hear("往前走一米")
+        await self.until(lambda: self.rt.motion_active())
+        try:
+            self.hear("结束平移")
+            await self.until(lambda: not len(self.arb.inbox))
+        finally:
+            release.set()
+        await self.until(lambda: self.task.ended and not self.arb.executor._bg and not len(self.arb.inbox))
+        self.assertEqual(self.task.state, "completed")
+        self.assertNotIn(self.arb.config.lines.canceled, self.said)
+
+
 class ConfirmTest(CoreCase):
     def script(self, outcome_reply):
         self.model.steps += [calls(("propose", {"steps": [{"capability_id": "body:jump", "args": {},

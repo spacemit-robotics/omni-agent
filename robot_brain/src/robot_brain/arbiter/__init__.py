@@ -330,7 +330,8 @@ class Arbiter(Component):
         self._resume_asks = 0
         self.resume_asked = False            # 挂起的这个任务已经问过一次：不再问
         self.consulting = 0                  # 在等判断服务的那句话的序号；0 = 没有在等
-        self._consult_canceled: set[str] = set()  # 此次判断还没返回时点名取消的能力
+        self._consult_canceled: dict[str, bool] = {}  # 点名取消的能力 → 是否另有取消回执
+        self._cancel_reply: tuple[str, int] | None = None  # 动作 key 和请求时的对话序号
         catalog.listeners.append(lambda: self.inbox.put("snapshot.changed"))
         executor.listeners.append(lambda what: self.inbox.put("snapshot.changed"))
 
@@ -434,7 +435,8 @@ class Arbiter(Component):
             if not data.get("up"):
                 log.warning("和判断服务断开，快脑先只用规则和语法")
         elif kind == "cancel.confirmed":
-            if data["utterance"] == self.utt_seq:
+            if self._cancel_reply == (data["action_key"], self.utt_seq):
+                self._cancel_reply = None
                 self._say(self.config.lines.canceled)
         elif kind == "cancel.unconfirmed":
             lines = self.config.lines
@@ -591,15 +593,13 @@ class Arbiter(Component):
         # 仅因等待回答而放进来的语音不能撤销正在执行的动作。
         if answer_only:
             return
-        seq = self.executor.motion_sequence()
-        if seq and any(p.cap.id == cid and (p.key == seq.current or len(seq.steps) == 1) for p in seq.steps):
-            # step.end 会收尾所属任务，不动挂起任务或其他规划轮次。
-            self.utt_seq += 1
-            self.executor.cancel_motion(seq, self.utt_seq)
-        elif self.consulting and self.consulting == self.utt_seq:
-            # 还不知道这次判断会选中哪个动作，只拦截点名取消的能力。
-            self._consult_canceled.add(cid)
-        elif not declined:
+        # 定向取消不取代正在判断的指令。已提交的序列和在途判断可能同时命中。
+        key = self.executor.cancel_motion(cid)
+        if key is not None:
+            self._cancel_reply = (key, self.utt_seq)
+        if self.consulting and self.consulting == self.utt_seq:
+            self._consult_canceled[cid] = key is not None or declined or self._consult_canceled.get(cid, False)
+        elif key is None and not declined:
             self._say("我没有在执行这项动作。")
 
     def _dismiss(self, utt: dict[str, Any]) -> None:
@@ -720,9 +720,14 @@ class Arbiter(Component):
             log.info("这句的判断服务结果晚了，用户又说了话或者唤醒了：丢掉")
             return
         utt, decision = data["utt"], data["decision"]
-        if any(m.cap.id in self._consult_canceled for m in decision.matches):
-            self._say(self.config.lines.canceled)
-            return
+        if decision.kind == ACT:
+            canceled = [self._consult_canceled[m.cap.id] for m in decision.matches
+                        if m.cap.id in self._consult_canceled]
+            if canceled:
+                if not any(canceled):  # 已提交的动作要等本体回执，不能提前或重复播报
+                    self._say(self.config.lines.canceled)
+                return
+        self._cancel_reply = None  # 新的动作或停止决定优先于还在途中的取消播报
         if self._fast_act(utt, decision):
             return
         self._slow_instruction(utt)

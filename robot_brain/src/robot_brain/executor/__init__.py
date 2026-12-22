@@ -57,9 +57,14 @@ class Sequence:
     task_id: str
     steps: list[Planned]
     tag: dict[str, Any] = field(default_factory=dict)  # 原样带回 step.start / step.end（慢脑的 call_id、plan_id）
-    current: str | None = None   # 正在执行的那一步的 key
+    index: int | None = None   # 等待抢占时还没开始第一步
+    cancel_from: int | None = None  # 从这一步起不再提交，前面的步骤不受影响
     abort_code: str | None = None
     runner: asyncio.Task[None] | None = None
+
+    @property
+    def current(self) -> str | None:
+        return self.steps[self.index].key if self.index is not None else None
 
     @property
     def motion(self) -> bool:
@@ -233,7 +238,9 @@ class Executor(Component):
                         if old.runner.cancelled() or old.runner.exception() is not None:
                             seq.abort_code = "preempt_failed"
                             self._request_stop("preempt_failed")
-            for step in seq.steps:
+            for index, step in enumerate(seq.steps):
+                if index == seq.cancel_from and seq.abort_code is None:
+                    seq.abort_code = "user_cancel"
                 if seq.abort_code is None and step.cap.motion and (reasons := self.senses.blockers()):
                     # 交互端断开或正在叫停，后续运动不再提交。仲裁器负责取消当前动作。
                     log.error("%s，%s 和后面的步骤不做了", reasons[0], step.key)
@@ -243,16 +250,16 @@ class Executor(Component):
                 if seq.abort_code is not None:
                     self._post_end(seq, step, {"state": "canceled", "code": seq.abort_code, "verdict": "failed"})
                     continue
-                seq.current = step.key
+                seq.index = index
                 self.inbox.put("step.start", {"task_id": seq.task_id, "action_key": step.key,
                                               "capability_id": step.cap.id, "announce": step.announce, **seq.tag})
                 result = await self._execute(seq, step)
-                seq.current = None
+                seq.index = None
                 self._post_end(seq, step, result)
                 if result["state"] != "succeeded" or result["verdict"] == "contradicted":
                     seq.abort_code = seq.abort_code or "sequence_aborted"
         finally:
-            seq.current = None
+            seq.index = None
             if seq in self.sequences:
                 self.sequences.remove(seq)
 
@@ -429,15 +436,38 @@ class Executor(Component):
                 return await self._escalate()
         return CONFIRMED
 
-    def cancel_motion(self, seq: Sequence, utterance: int) -> None:
-        """同步阻止这段的后续步骤，只等匹配动作的停止回执。"""
-        seq.abort_code = seq.abort_code or "user_cancel"
-        self._spawn(self._cancel_motion(seq.current, utterance))
+    def cancel_motion(self, cid: str) -> str | None:
+        """从第一个还没完成的匹配步骤起取消，返回该步的 key。只向本体撤销正在执行的匹配动作。"""
+        seq = self.motion_sequence()
+        if seq is None or seq.abort_code is not None:
+            return None
+        limit = seq.cancel_from if seq.cancel_from is not None else len(seq.steps)
+        for index in range(seq.index or 0, limit):
+            step = seq.steps[index]
+            if step.cap.id != cid or not step.cap.motion:
+                continue
+            if index == seq.index:
+                end = self._ends[step.key]  # _execute 在首次让出事件循环前就已登记
+                if end.done():
+                    continue  # 本体已报结束，序列协程还没来得及切换到下一步
+                seq.abort_code = "user_cancel"
+                self._spawn(self._cancel_motion(step.key, end, skips_tail=index + 1 < limit))
+            else:
+                # 不能提前设置 abort_code，否则会取消或跳过前面不相关的动作。
+                seq.cancel_from = index
+                self.inbox.put("cancel.confirmed", {"action_key": step.key})
+            return step.key
+        return None
 
-    async def _cancel_motion(self, key: str | None, utterance: int) -> None:
-        result = await self._cancel_key(key) if key else CONFIRMED
+    async def _cancel_motion(self, key: str, end: asyncio.Future[dict[str, Any]], *, skips_tail: bool) -> None:
+        if end.done():  # 发撤销前已收到终态，沿用同一步的停稳证据
+            result = CONFIRMED if end.result().get("halted") is True else None
+        else:
+            result = await self._cancel_key(key)
         if result == CONFIRMED:
-            self.inbox.put("cancel.confirmed", {"utterance": utterance})
+            # 停稳也可能是正常完成。只有真撤掉了当前动作或后续步骤才说已取消。
+            if skips_tail or (end.done() and end.result().get("state") == "canceled"):
+                self.inbox.put("cancel.confirmed", {"action_key": key})
         else:
             if result is None:
                 result = await self._escalate()

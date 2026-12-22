@@ -263,7 +263,8 @@ judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么�
 [core.fast.confirm_commands]
 "开始巡检" = "body:inspect"
 
-# 只取消匹配的动作序列，保留挂起的任务。两张表都不能覆盖通用停止、确认回答或已有动作口令。
+# 从序列中第一个匹配且尚未完成的动作起取消，保留之前的步骤和挂起的任务。
+# 其他指令的判断结果（包括停止）仍然有效。两张表都不能覆盖通用停止、确认回答或已有动作口令。
 [core.fast.cancel_commands]
 "结束巡检" = "body:inspect"
 
