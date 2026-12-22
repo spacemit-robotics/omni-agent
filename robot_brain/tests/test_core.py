@@ -1104,11 +1104,12 @@ class FaultTest(CoreCase):
         self.model.steps.append(calls(("propose", {"steps": [MOVE]})))
         self.core.senses.hear("往前走")
         await self.until(lambda: self.core.executor.sequences and self.core.executor.sequences[0].current)
+        step = self.task.steps[self.core.executor.sequences[0].current]
         with self.assertLogs("robot_brain.executor", "WARNING"):
             self.core.senses.wake("hid")
-            await self.until(lambda: not self.core.executor.sequences)
+            # 执行器移除序列时，仲裁器可能还没处理收件箱里的 step.end。
+            await self.until(lambda: not self.core.executor.sequences and step.ended)
         self.assertEqual(self.rt.submitted, [])  # 唤醒之后没有重提交
-        step = next(iter(self.task.steps.values()))
         self.assertEqual((step.state, step.code), ("canceled", "wake"))
 
     async def test_unknown_outcome_blocks_motion_and_wake_cancels_it(self):
