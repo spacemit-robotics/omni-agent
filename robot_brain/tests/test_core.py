@@ -17,7 +17,7 @@ from robot_brain.catalog import check_args, from_body
 from robot_brain.component import run
 from robot_brain.executor import ExecutorConfig, check_effect
 from robot_brain.envelope import Unknown
-from robot_brain.fast import Decision, FastBrain
+from robot_brain.fast import Decision, FastBrain, bare
 from robot_brain.memory import MemoryConfig
 from robot_brain.planner import Planner, load_config
 from robot_brain.planner.link import PlannerLinkConfig
@@ -734,6 +734,21 @@ class LocalCommandTest(CoreCase):
             with self.subTest(fast=fast), self.assertRaises(ValueError):
                 core_mod.load_config({"fast": fast})
 
+    async def test_named_cancel_requires_a_matching_confirmation(self):
+        commands = {"取消巡检": "body:inspect", "别跳了": "body:jump"}
+        config = core_mod.load_config({"fast": {"cancel_commands": commands}})
+        self.arb.config.cancel_commands = config.fast.cancel_commands
+        self.core.senses.hear("开始动作")
+        await self.until(lambda: self.arb.confirm is not None)
+        pending = self.arb.confirm
+        self.core.senses.hear("取消巡检。")
+        await self.until(lambda: not len(self.arb.inbox))
+        self.assertIs(self.arb.confirm, pending)
+        self.core.senses.hear("别跳了")
+        await self.until(lambda: self.arb.confirm is None)
+        self.assertEqual(self.said[-1], self.arb.config.lines.canceled)
+        self.assertFalse(self.rt.submitted)
+
 
 class ConfirmTest(CoreCase):
     def script(self, outcome_reply):
@@ -767,10 +782,11 @@ class ConfirmTest(CoreCase):
 
     async def test_generic_denial_and_named_cancel_are_distinct(self):
         arb = self.core.arbiter
-        for denial in ("取消", "取消吧", "不要了"):
+        for denial in ("取消", "取消吧", "不要了", "我不要", "嗯，不要", "先取消吧", "还是算了吧"):
             with self.subTest(denial=denial):
                 self.said.clear()
-                arb.config.cancel_commands = {"取消巡检": "body:sit", "结束巡检": "body:sit", denial: "body:sit"}
+                # 即使绕过配置校验直接注入口令，通用否定也必须交给正在等待的确认。
+                arb.config.cancel_commands = {"取消巡检": "body:sit", "结束巡检": "body:sit", bare(denial): "body:sit"}
                 self.script(calls(("done", {"outcome": "abandoned", "steps": [], "reply": "不跳了"})))
                 self.core.senses.hear("跳一下")
                 await self.until(lambda: arb.confirm is not None)
@@ -780,8 +796,9 @@ class ConfirmTest(CoreCase):
                     await self.until(lambda: not len(arb.inbox))
                     self.assertIs(arb.confirm, pending)
                 self.core.senses.hear(denial)
-                await self.finished()
+                await self.until(lambda: not len(arb.inbox))
                 self.assertIsNone(arb.confirm)
+                await self.finished()
                 self.assertFalse(self.rt.submitted)
 
     async def test_local_request_resolves_outstanding_planner_confirmation(self):
@@ -2363,11 +2380,16 @@ class PartsTest(unittest.TestCase):
             ("确认取消", False),
             ("行了别去", False),
             ("还是算了吧", False),
+            ("我不要", False),
+            ("先取消吧", False),
+            ("不要，不要", False),
+            ("不行不行", False),
             ("可以吗？", None),
             ("是吗", None),
             ("好吗", None),
             ("行不行", None),
             ("要不要", None),
+            ("你要不要", None),
             ("好不好", None),
             ("好了", None),
             ("行了", None),
@@ -2375,6 +2397,10 @@ class PartsTest(unittest.TestCase):
             ("好像不太行", None),
         ]:
             self.assertEqual(parse_yes_no(text), want, text)
+            if want is not None:
+                for table in ("confirm_commands", "cancel_commands"):
+                    with self.subTest(text=text, table=table), self.assertRaises(ValueError):
+                        core_mod.load_config({"fast": {table: {text: "body:inspect"}}})
 
     def test_check_args(self):
         schema = default_capabilities()[0]["input_schema"]

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable
 
-from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig, reserved_reply
+from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig, parse_yes_no
 from robot_brain.arbiter.inbox import Inbox
 from robot_brain.authority import Authority, AuthorityConfig
 from robot_brain.body import Body, BodyConfig
@@ -161,7 +161,8 @@ def load_config(raw: dict[str, Any]) -> CoreConfig:
         for phrase, capability in getattr(fast, kind).items():
             key = numbers.normalize(bare(phrase))
             if (not key or key in used or grammar.is_stop(key) or grammar.is_dismiss(key)
-                    or grammar.parse(key) is not None or reserved_reply(key, cancel=kind == "cancel_commands")):
+                    or grammar.parse(key) is not None
+                    or parse_yes_no(key, cancel_command=kind == "cancel_commands") is not None):
                 raise ValueError(f"fast.{kind} 的指令无效或冲突：{phrase!r}")
             if not isinstance(capability, str) or not capability.startswith("body:") or not capability[5:].strip():
                 raise ValueError(f"fast.{kind} 需要 body: 开头的能力 id")

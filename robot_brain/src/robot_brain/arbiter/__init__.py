@@ -172,39 +172,31 @@ _NO = {"不", "不要", "别", "算了", "取消", "不用", "不行", "否", "�
 _YES_SHORT = re.compile(r"(好|可以|行|是|嗯|确认|对|要)(的|啊|呀|吧|嘞|哦|噢|嗯|好|行|可以|是|对|去吧|做吧|继续)*")
 # 否 = 短句里带着这些词（"好像不行""嗯不要""可以不去"）
 _NO_INSIDE = ("不要", "不行", "不用", "不去", "不做", "不了", "算了", "取消", "别去", "别做")
-# 是在问、不是回答："行不行""要不要""可以吗"
-_ASKING = re.compile(r"(.)不\1|[吗么]$")
+# “要不要”在提问，但“不要不要”不能从第二个字起截成问句。
+_ASKING = re.compile(r"(?<!不)(.)不\1|[吗么]$")
 # 不等问、自己说要接着做挂起的任务：只认这类短句，"继续往前走两米"是新指令
 _RESUME = re.compile(r"(请|那)?(继续|接着)(做|走|干|巡航|巡逻|刚才的(事|任务)?)?(吧|啊|呀|了)?")
 
 
-def parse_yes_no(text: str) -> bool | None:
-    """确认的回答：是 → True，否 → False，其他话 → None（视为新指令）。"""
+def parse_yes_no(text: str, *, cancel_command: bool = False) -> bool | None:
+    """配置校验和对话共用。只有明确配置的具名取消口令才优先于短句的否定含义。"""
     t = re.sub(r"[\s，。,.!！?？~～、]", "", text).lower()
     if not t:
         return None
     if _ASKING.search(t):
         return None
-    if t in _NO or (len(t) <= 4 and t[0] in "不别") or (len(t) <= 6 and any(w in t for w in _NO_INSIDE)):
+    if t in _NO:
+        return False
+    if (len(t) <= 4 and t[0] in "不别") or (len(t) <= 6 and any(w in t for w in _NO_INSIDE)):
+        if cancel_command:
+            # 只有取消动词后还带动作才算具名口令。语气词和重复的否定不算动作。
+            stem = t.rstrip("啊呀吧啦哦呢嘞噢嘛").removesuffix("了")
+            if stem.startswith(("取消", "别", "不要", "不用")) and not stem.endswith(_NO_INSIDE + ("别", "不")):
+                return None
         return False
     if t in _YES or (len(t) <= 4 and _YES_SHORT.fullmatch(t)):
         return True
     return None
-
-
-def _generic_denial(text: str) -> bool:
-    """“取消吧”“不要了”仍是否定回答。“取消巡检”“别跟了”可以只指某项动作。"""
-    t = text.lower().rstrip("啊呀吧啦哦呢嘞噢嘛")
-    stem = t.removesuffix("了")
-    return t in _NO or stem in _NO or stem in _NO_INSIDE
-
-
-def reserved_reply(text: str, *, cancel: bool) -> bool:
-    """不允许用是非回答发起动作。“取消巡检”这类短句也会被理解为否，只可注册为取消。"""
-    answer = parse_yes_no(text)
-    if cancel and answer is False:
-        return _generic_denial(text)
-    return answer is not None
 
 
 def _settled(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -543,13 +535,14 @@ class Arbiter(Component):
             {"kind": "heard", "source": "user", "utterance": utt, "via": data.get("via", "text")},
             source="user",
         )
-        if cancel := self.config.cancel_commands.get(phrase):
-            self._cancel_command(cancel, phrase, answer_only=admitted == "answer")
-            return
-        if self.confirm is not None:
-            yes = parse_yes_no(utt.get("text", ""))
-            if yes is not None:
-                self._resolve_confirm(yes)
+        cancel = self.config.cancel_commands.get(phrase)
+        if self.confirm is not None or cancel:
+            answer = parse_yes_no(phrase if cancel else utt.get("text", ""), cancel_command=bool(cancel))
+            if self.confirm is not None and answer is not None:
+                self._resolve_confirm(answer)
+                return
+            if cancel and answer is None:
+                self._cancel_command(cancel, answer_only=admitted == "answer")
                 return
         if self.fast.dismisses(str(utt.get("text", ""))):
             self._dismiss(utt)  # "退下 / 闭嘴"：在等确认、等回答时说也一样，不当回答送给慢脑
@@ -591,10 +584,8 @@ class Arbiter(Component):
                 self._drop_suspended("问过要不要接着做，用户说了别的事，不接着做了")
         self._new_instruction(utt)
 
-    def _cancel_command(self, cid: str, phrase: str, *, answer_only: bool) -> None:
-        declined = self.confirm is not None and (
-            _generic_denial(phrase) or any(p.cap.id == cid for p in self.confirm.steps)
-        )
+    def _cancel_command(self, cid: str, *, answer_only: bool) -> None:
+        declined = self.confirm is not None and any(p.cap.id == cid for p in self.confirm.steps)
         if declined:
             self._resolve_confirm(False)
         # 仅因等待回答而放进来的语音不能撤销正在执行的动作。
