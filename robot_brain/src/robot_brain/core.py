@@ -28,7 +28,7 @@ from robot_brain.catalog import Catalog
 from robot_brain.component import Component, serve
 from robot_brain.executor import Executor, ExecutorConfig
 from robot_brain.expression import Expression
-from robot_brain.fast import FastBrain, beyond_problem, misheard_problem
+from robot_brain.fast import FastBrain, bare, beyond_problem, grammar, misheard_problem
 from robot_brain.fast.judge import JudgeConfig, JudgeLink
 from robot_brain.ids import boot_tag
 from robot_brain.memory import Memory, MemoryConfig
@@ -75,6 +75,9 @@ class CoreFast:
     # 这台机器人标准词表以外的动作词：句子里有就交慢脑，免得语法只认出同一句里的方向
     # （"向前跳一下"成了往前走）。随机器人变，写在它的模板里；不配就没有这条。
     beyond: list[str] = field(default_factory=list)
+    # Exact phrases for local, confirmed motions and scoped cancellation. No judge or LLM.
+    confirm_commands: dict[str, str] = field(default_factory=dict)
+    cancel_commands: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -153,6 +156,16 @@ def load_config(raw: dict[str, Any]) -> CoreConfig:
     for word in fast.beyond:
         if why := beyond_problem(word):
             raise ValueError(f"fast.beyond 的 {word!r} 不对：{why}")
+    used = {bare(word) for word in fast.misheard}
+    for kind in ("confirm_commands", "cancel_commands"):
+        for phrase, capability in getattr(fast, kind).items():
+            key = bare(phrase)
+            if (not key or key in used or grammar.direct_stop(key) or grammar.is_dismiss(key)
+                    or grammar.parse(key) is not None or (kind == "confirm_commands" and grammar.is_stop(key))):
+                raise ValueError(f"fast.{kind} 的指令无效或冲突：{phrase!r}")
+            if not isinstance(capability, str) or not capability.startswith("body:") or not capability[5:].strip():
+                raise ValueError(f"fast.{kind} 需要 body: 开头的能力 id")
+            used.add(key)
     _check_lines(config.lines)
     return config
 
@@ -260,6 +273,8 @@ def build(config: CoreConfig | None = None, *, body: BodyConfig | None = None,
             followup_s=lim.followup_s,
             wake_window_s=lim.wake_window_s,
             ack_fast=config.fast.ack,
+            confirm_commands={bare(k): v for k, v in config.fast.confirm_commands.items()},
+            cancel_commands={bare(k): v for k, v in config.fast.cancel_commands.items()},
             vision=config.vision,
             lines=config.lines,
         ),

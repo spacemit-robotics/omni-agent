@@ -25,7 +25,7 @@ from robot_brain.catalog import check_args
 from robot_brain.component import Component
 from robot_brain.envelope import RemoteError, Reply, Unknown
 from robot_brain.executor import CONFIRMED, RUNS_ON, STOP_FAILED, STOP_UNPERSISTED, STOPPED, Planned
-from robot_brain.fast import ACT, ASK, STOP, Decision
+from robot_brain.fast import ACT, ASK, STOP, Decision, bare
 from robot_brain.memory import KINDS, MAX_LIMIT, MemoryUnavailable, parse_time
 from robot_brain.tasks import ABANDONED, ACTIVE, COMPLETED, FAILED, INTERRUPTED, SUPERSEDED, Step, TaskError
 
@@ -106,6 +106,8 @@ class ArbiterConfig:
     wake_window_s: float = 5.0       # 听的门：唤醒后这么久之内开口、带这次 wake_id 的话算指令（初值同上）
     tick_s: float = 0.5
     ack_fast: bool = True             # 快脑直接执行后先说一句固定短应答（可通过配置关闭）
+    confirm_commands: dict[str, str] = field(default_factory=dict)
+    cancel_commands: dict[str, str] = field(default_factory=dict)
     # 运动动作没成功、又能看时，给慢脑的"动作结束"通知附一眼前方的画面；取图最多等这么久，等不到就不附。0 关掉。
     # （导航在跑时一张约 0.05 s；runtime 自己开相机取的约 2 s）
     look_on_failure_s: float = 3.0
@@ -123,6 +125,8 @@ class Confirm:
     review_after_s: float | None
     timer: asyncio.TimerHandle | None = None
     resume: bool = False             # 问的是要不要接着做挂起的任务，不是慢脑提议的动作
+    local_utterance: dict[str, Any] | None = None
+    local_epoch: str | None = None
     asked: float = field(default_factory=time.monotonic)  # 发问的时刻
 
 
@@ -509,7 +513,22 @@ class Arbiter(Component):
         if port is not None and (not port.ready or data.get("generation") != port.generation):
             return  # 叫停前排队的指令不能在停止后或下一次连接时执行
         utt = data["utterance"]
+        cancel = self.config.cancel_commands.get(bare(str(utt.get("text", ""))))
         admitted = self._admit(data) if data.get("via") == "voice" else "text"
+        if cancel:
+            seq = self.executor.motion_sequence()
+            if seq and any(p.cap.id == cancel and (p.key == seq.current or len(seq.steps) == 1)
+                           for p in seq.steps):
+                # Like wake, a scoped cancel can only remove an existing motion.
+                self.utt_seq += 1
+                self._fast_stop(Decision(STOP, "", "取消当前动作"))
+            elif admitted is not None:
+                self.utt_seq += 1
+                if self.confirm and any(p.cap.id == cancel for p in self.confirm.steps):
+                    self._resolve_confirm(False)
+                else:
+                    self._say("我没有在执行这项动作。")
+            return
         if admitted is None:
             log.info("没唤醒的语音，不当指令")
             return
@@ -607,6 +626,10 @@ class Arbiter(Component):
 
     def _new_instruction(self, utt: dict[str, Any]) -> None:
         self.utt_seq += 1
+        local = self.config.confirm_commands.get(bare(str(utt.get("text", ""))))
+        if local:
+            self._local_motion(local, utt)
+            return
         decision = self.fast.decide(str(utt.get("text", "")))
         if decision.kind == ASK and self.fast.judge is not None and self.fast.judge.ready:
             # 判断服务选动作要等 150～400 ms：另起任务，不占住事件循环（唤醒必须能插队）
@@ -616,6 +639,41 @@ class Arbiter(Component):
         if self._fast_act(utt, decision):
             return
         self._slow_instruction(utt)
+
+    def _local_motion(self, cid: str, utt: dict[str, Any], approved: Confirm | None = None) -> None:
+        """Recheck the catalog, permissions and the same control epoch when the answer arrives."""
+        cap = self.catalog.get(cid)
+        if not cap or not self.authority.can_confirm_locally(cap):
+            self._say("当前无法使用这项动作。")
+            return
+        if not cap.available:
+            self._say(cap.unavailable_reason or self.config.lines.blocked_ready)
+            return
+        if blockers := self.executor.blockers():
+            self._say(self._cannot_move(blockers))
+            return
+        if self.executor.motion_sequence() or self.round_active:
+            self._say("请先结束当前任务。")
+            return
+        args, error = check_args(cap.input_schema, {})
+        epoch = self.executor.body_state().get("epoch")
+        if error or not epoch:
+            self._say(self.config.lines.blocked_ready)
+            return
+        if approved is not None:
+            if approved.local_epoch != epoch or approved.steps[0].cap != cap:
+                self._say("控制权或动作已经变化，请重新下达指令。")
+                return
+            self._fast_run(utt, approved.steps)
+            return
+        c = Confirm("", "", f"local-{self.utt_seq}", [Planned("", cap, args, None)], False, None,
+                    local_utterance=utt, local_epoch=epoch)
+        self._arm_confirm(c, self.config.confirm_timeout_s)
+        self.confirm = c
+        question = self.config.lines.confirm.format(actions=cap.title)
+        if cap.operator_checks:
+            question += self.config.lines.confirm_checks.format(checks="、".join(cap.operator_checks))
+        self._say(question)
 
     async def _consult(self, seq: int, utt: dict[str, Any], decision: Decision) -> None:
         try:
@@ -827,8 +885,12 @@ class Arbiter(Component):
                 or self.executor.stop_pending or state.get("active_actions")
                 or (state.get("latch") or {}).get("latched")):
             self._spawn(self._stop_and_say())
+        elif state.get("owned") is not True:
+            self._say(self.config.lines.blocked_owner)
+        elif state.get("stopped") is not True:
+            self._say(self.config.lines.text_stop_failed)
         else:
-            self._say(self.config.lines.stopped)  # 本来就没在动：也回一句，让用户知道听见了
+            self._say(self.config.lines.stopped)
 
     async def _stop_and_say(self) -> None:
         """等取消确认了再说"停下了"：还没停下就说，是在骗用户。取消没确认由 cancel.unconfirmed 说失败的话；
@@ -1073,6 +1135,12 @@ class Arbiter(Component):
         if c.timer is not None:
             c.timer.cancel()
         self.confirm = None
+        if c.local_utterance is not None:
+            if approved and notify:
+                self._local_motion(c.steps[0].cap.id, c.local_utterance, c)
+            elif notify:
+                self._say(self.config.lines.ask_timeout if timeout else "好的，已取消。")
+            return
         if c.resume:
             if not notify:
                 return  # 说了别的话：按新指令处理；挂起的任务由 _utterance 作废（只问一次）

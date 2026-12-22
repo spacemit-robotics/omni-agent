@@ -240,8 +240,8 @@ judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么�
 # 否则核心不启动。
 # beyond = ["跳", "空翻", "倒立"]
 # judge_socket 由启动器按判断插件配置填写。
-# judge_labels 是两个作用：这张表就是 S1 的白名单，只有列出来的能力由快脑决定，
-# 其余（导航、多步、查询、目录里没写的）一律交慢脑；值就是给判断服务看的选项措辞。
+# judge_labels 是判断服务可选的动作白名单，值是给判断服务看的选项措辞。
+# 下方的本地确认和取消口令优先整句匹配，不经过判断服务。
 # 两个保留键 "stop" / "none" 是"停下"和"以上都不是"（闲聊、提问、白名单外的事都算这一项）。
 [core.fast.judge_labels]
 "stop" = "停下"
@@ -257,6 +257,15 @@ judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么�
 # 否则核心不启动。
 [core.fast.misheard]
 "好下" = "趴下"
+
+# 可选。整句匹配，不依赖判断服务或慢脑。能力由本体提供，参数须可省略。
+# normal 或 elevated 需要用户明确确认。high 或被 exclude.fast 禁用的能力不能走此入口。
+[core.fast.confirm_commands]
+"开始巡检" = "body:inspect"
+
+# 只取消匹配的当前动作，不能覆盖“停下”等通用停止口令。
+[core.fast.cancel_commands]
+"结束巡检" = "body:inspect"
 
 [core.memory]                     # 记忆：存在 /var/lib/omni-agent/core/memory.db
 keep_days = 30                    # 做过的、听到的、说过的留多少天；10 万条约 30 MB，按存储空间配

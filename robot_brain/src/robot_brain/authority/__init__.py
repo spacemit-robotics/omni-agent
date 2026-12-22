@@ -56,6 +56,11 @@ class Authority(Component):
     def over_budget(self, done_motion_steps: int, new_motion_steps: int) -> bool:
         return done_motion_steps + new_motion_steps > self.config.motion_budget
 
+    def can_confirm_locally(self, cap: Capability) -> bool:
+        """Only an explicitly configured, exact phrase may request local confirmation."""
+        return (cap.motion and cap.risk in ("normal", "elevated")
+                and cap.id not in self.config.exclude.get("fast", []))
+
 
 _SOURCE_NAMES = {
     "fast": "快脑",

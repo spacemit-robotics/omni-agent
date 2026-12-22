@@ -564,6 +564,100 @@ class RoundTripTest(CoreCase):
         await self.finished()
 
 
+class LocalCommandTest(CoreCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.arb = self.core.arbiter
+        self.arb.config.confirm_commands = {"开始动作": "body:jump"}
+        self.arb.config.cancel_commands = {"结束动作": "body:jump"}
+        self.rt.delay = 5
+
+    async def test_uses_confirmation_and_cancel_without_planner(self):
+        self.core.senses.hear("开始动作。")
+        await self.until(lambda: self.arb.confirm is not None)
+        self.assertEqual(self.rt.submitted, [])
+        self.assertIn("周围一米", self.said[0])
+        self.core.senses.hear("好的")
+        await self.until(lambda: self.rt.motion_active())
+        self.assertEqual([cid for _, cid, _ in self.rt.submitted], ["jump"])
+        self.core.senses.hear("结束动作")
+        await self.until(lambda: "停下了。" in self.said)
+        self.assertFalse(self.rt.motion_active())
+        self.assertEqual(self.model.by("planning"), [])
+
+    async def test_reject_stale_confirmation(self):
+        self.core.senses.hear("开始动作")
+        await self.until(lambda: self.arb.confirm is not None)
+        self.rt.set_owned(False)
+        await self.until(lambda: not self.core.body.state.get("owned"))
+        self.rt.set_owned(True)
+        await self.until(lambda: self.core.body.epoch is not None and self.core.body.state.get("owned"))
+        self.core.senses.hear("好")
+        await self.until(lambda: self.arb.confirm is None)
+        self.assertFalse(self.rt.submitted)
+
+    async def test_voice_wake_cancels_and_never_resumes_local_motion(self):
+        senses = self.core.senses
+        senses.wake("kws", wake_id=41)
+        senses.hear("开始动作", via="voice", wake_id=41)
+        await self.until(lambda: self.arb.confirm is not None)
+        self.assertFalse(self.rt.submitted)
+        senses.hear("好", via="voice")
+        await self.until(lambda: self.rt.motion_active())
+        senses.wake("kws", wake_id=42)
+        await self.until(lambda: not self.rt.motion_active())
+        senses.hear("结束动作", via="voice", wake_id=42)
+        await self.until(lambda: "我没有在执行这项动作。" in self.said or "停下了。" in self.said)
+        self.assertIsNone(self.arb.suspended)
+        self.assertEqual(len(self.rt.submitted), 1)
+        self.assertFalse(self.rt.stops)
+
+    async def test_decline_cancel_and_timeout_never_run(self):
+        self.arb.config.confirm_timeout_s = 0.15
+        for answer in ("不要", "结束动作", None):
+            self.core.senses.hear("开始动作")
+            await self.until(lambda: self.arb.confirm is not None)
+            if answer:
+                self.core.senses.hear(answer)
+            await self.until(lambda: self.arb.confirm is None)
+        self.assertFalse(self.rt.submitted)
+
+    async def test_cancel_does_not_interrupt_unrelated_motion(self):
+        self.arb.fast = FastBrain(self.core.catalog)
+        self.core.senses.hear("往前走一米")
+        await self.until(lambda: self.rt.motion_active())
+        self.core.senses.hear("结束动作")
+        await self.until(lambda: "我没有在执行这项动作。" in self.said)
+        self.assertTrue(self.rt.motion_active())
+
+    async def test_excluded_and_high_risk_actions_are_not_confirmable(self):
+        self.arb.authority.config.exclude["fast"] = ["body:jump"]
+        self.core.senses.hear("开始动作")
+        await self.until(lambda: self.said)
+        self.assertIsNone(self.arb.confirm)
+        self.assertFalse(self.rt.submitted)
+        self.arb.authority.config.exclude.clear()
+        from dataclasses import replace
+        cap = self.core.catalog.get("body:jump")
+        self.assertFalse(self.arb.authority.can_confirm_locally(replace(cap, risk="high")))
+
+    async def test_no_false_stopped_when_not_in_control(self):
+        self.rt.set_owned(False)
+        await self.until(lambda: not self.core.body.state.get("owned"))
+        self.arb.fast = FastBrain(self.core.catalog)
+        self.core.senses.hear("停下")
+        await self.until(lambda: self.said)
+        self.assertNotIn("停下了。", self.said)
+
+    def test_validate_exact_phrases(self):
+        for fast in ({"confirm_commands": {"停下": "body:jump"}},
+                     {"confirm_commands": {"跳一下": "jump"}},
+                     {"cancel_commands": {"停下": "body:jump"}},
+                     {"confirm_commands": {"开始动作": "body:jump"}, "cancel_commands": {"开始动作。": "body:jump"}}):
+            with self.subTest(fast=fast), self.assertRaises(ValueError):
+                core_mod.load_config({"fast": fast})
+
+
 class ConfirmTest(CoreCase):
     def script(self, outcome_reply):
         self.model.steps += [calls(("propose", {"steps": [{"capability_id": "body:jump", "args": {},
