@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable
 
-from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig
+from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig, reserved_reply
 from robot_brain.arbiter.inbox import Inbox
 from robot_brain.authority import Authority, AuthorityConfig
 from robot_brain.body import Body, BodyConfig
@@ -28,7 +28,7 @@ from robot_brain.catalog import Catalog
 from robot_brain.component import Component, serve
 from robot_brain.executor import Executor, ExecutorConfig
 from robot_brain.expression import Expression
-from robot_brain.fast import FastBrain, bare, beyond_problem, grammar, misheard_problem
+from robot_brain.fast import FastBrain, bare, beyond_problem, grammar, misheard_problem, numbers
 from robot_brain.fast.judge import JudgeConfig, JudgeLink
 from robot_brain.ids import boot_tag
 from robot_brain.memory import Memory, MemoryConfig
@@ -156,12 +156,12 @@ def load_config(raw: dict[str, Any]) -> CoreConfig:
     for word in fast.beyond:
         if why := beyond_problem(word):
             raise ValueError(f"fast.beyond 的 {word!r} 不对：{why}")
-    used = {bare(word) for word in fast.misheard}
+    used = {numbers.normalize(bare(word)) for word in fast.misheard}
     for kind in ("confirm_commands", "cancel_commands"):
         for phrase, capability in getattr(fast, kind).items():
-            key = bare(phrase)
-            if (not key or key in used or grammar.direct_stop(key) or grammar.is_dismiss(key)
-                    or grammar.parse(key) is not None or (kind == "confirm_commands" and grammar.is_stop(key))):
+            key = numbers.normalize(bare(phrase))
+            if (not key or key in used or grammar.is_stop(key) or grammar.is_dismiss(key)
+                    or grammar.parse(key) is not None or reserved_reply(key, cancel=kind == "cancel_commands")):
                 raise ValueError(f"fast.{kind} 的指令无效或冲突：{phrase!r}")
             if not isinstance(capability, str) or not capability.startswith("body:") or not capability[5:].strip():
                 raise ValueError(f"fast.{kind} 需要 body: 开头的能力 id")

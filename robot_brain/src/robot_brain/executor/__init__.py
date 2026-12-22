@@ -429,6 +429,20 @@ class Executor(Component):
                 return await self._escalate()
         return CONFIRMED
 
+    def cancel_motion(self, seq: Sequence, utterance: int) -> None:
+        """同步阻止这段的后续步骤，只等匹配动作的停止回执。"""
+        seq.abort_code = seq.abort_code or "user_cancel"
+        self._spawn(self._cancel_motion(seq.current, utterance))
+
+    async def _cancel_motion(self, key: str | None, utterance: int) -> None:
+        result = await self._cancel_key(key) if key else CONFIRMED
+        if result == CONFIRMED:
+            self.inbox.put("cancel.confirmed", {"utterance": utterance})
+        else:
+            if result is None:
+                result = await self._escalate()
+            self.inbox.put("cancel.unconfirmed", {"result": result, "asked_stop": True})
+
     async def cancel_sequence(self, seq: Sequence, code: str) -> str | None:
         """取消一段：当前一步发 cancel，后面的步骤以 canceled / code 结束。runtime 在时限内确认结束返回 CONFIRMED；
         当前一步停不下来、要自己做完返回 RUNS_ON（后面的步骤照样不做了）；没确认返回 None。"""

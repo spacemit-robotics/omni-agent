@@ -75,6 +75,7 @@ class Lines:
     blocked_unresolved: str = "上一个动作还没确认做完"
     ack: str = "好的。"          # 快脑直接执行后先说这一句
     stopped: str = "停下了。"     # 说话里的"停下 / 别动"之后回一句；停下本身不靠这句
+    canceled: str = "好的，已取消。"
     resume: str = "刚才的事还没做完，要接着做吗？"  # 插进来的事做完，问要不要接着做挂起的任务
     ask_timeout: str = "没听到回答，这件事先不做了。"  # 慢脑问了问题没人答；写成空串就不出声
 
@@ -189,6 +190,14 @@ def parse_yes_no(text: str) -> bool | None:
     if t in _YES or (len(t) <= 4 and _YES_SHORT.fullmatch(t)):
         return True
     return None
+
+
+def reserved_reply(text: str, *, cancel: bool) -> bool:
+    """不允许用是非回答发起动作。“取消巡检”这类短句也会被理解为否，只可注册为取消。"""
+    answer = parse_yes_no(text)
+    if cancel and answer is False:
+        return text.lower() in _NO
+    return answer is not None
 
 
 def _settled(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -424,6 +433,9 @@ class Arbiter(Component):
             # 快脑每句话自己看判断服务在不在；这里只记一笔，连上由 JudgeLink 收到 hello 时记
             if not data.get("up"):
                 log.warning("和判断服务断开，快脑先只用规则和语法")
+        elif kind == "cancel.confirmed":
+            if data["utterance"] == self.utt_seq:
+                self._say(self.config.lines.canceled)
         elif kind == "cancel.unconfirmed":
             lines = self.config.lines
             if data.get("result") == RUNS_ON:  # 没有急停：那个动作自己做完，它后面的步骤不做了
@@ -513,18 +525,21 @@ class Arbiter(Component):
         if port is not None and (not port.ready or data.get("generation") != port.generation):
             return  # 叫停前排队的指令不能在停止后或下一次连接时执行
         utt = data["utterance"]
-        cancel = self.config.cancel_commands.get(bare(str(utt.get("text", ""))))
+        phrase = bare(str(utt.get("text", "")))
+        cancel = self.config.cancel_commands.get(phrase)
         admitted = self._admit(data) if data.get("via") == "voice" else "text"
         if cancel:
             seq = self.executor.motion_sequence()
             if seq and any(p.cap.id == cancel and (p.key == seq.current or len(seq.steps) == 1)
                            for p in seq.steps):
-                # Like wake, a scoped cancel can only remove an existing motion.
+                # 只撤这一段。step.end 会收尾所属任务，不动挂起任务或其他规划轮次。
                 self.utt_seq += 1
-                self._fast_stop(Decision(STOP, "", "取消当前动作"))
+                self.executor.cancel_motion(seq, self.utt_seq)
             elif admitted is not None:
                 self.utt_seq += 1
-                if self.confirm and any(p.cap.id == cancel for p in self.confirm.steps):
+                # 没有匹配的运动时，“不要了”等否定回答仍可否决待确认动作。
+                if self.confirm and (parse_yes_no(phrase) is False
+                                     or any(p.cap.id == cancel for p in self.confirm.steps)):
                     self._resolve_confirm(False)
                 else:
                     self._say("我没有在执行这项动作。")
@@ -550,6 +565,12 @@ class Arbiter(Component):
                 # 只因为在等确认才放进来的语音（没唤醒、也不是刚说完话时开口的）：只认是 / 否，
                 # 别的多半是周围的人在说话，丢掉；确认接着等，超时按否
                 log.info("在等确认，这句不是是 / 否，不当指令")
+                return
+            # 本地指令不能接管正在等待确认的规划轮次。明确否决，避免慢脑一直等旧回答。
+            if self.round_active and phrase in self.config.confirm_commands:
+                self.utt_seq += 1
+                self._resolve_confirm(False)
+                self._say("已取消上一个请求，请稍后重新下达指令。")
                 return
             self._resolve_confirm(False, notify=False)  # 其他话视为新指令，取消待确认（这一轮随后取消）
         elif self.ask is not None:
@@ -1139,7 +1160,7 @@ class Arbiter(Component):
             if approved and notify:
                 self._local_motion(c.steps[0].cap.id, c.local_utterance, c)
             elif notify:
-                self._say(self.config.lines.ask_timeout if timeout else "好的，已取消。")
+                self._say(self.config.lines.ask_timeout if timeout else self.config.lines.canceled)
             return
         if c.resume:
             if not notify:
