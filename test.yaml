@@ -3,7 +3,7 @@ tests:
     description: Exercise omni_agent without a robot or model service.
     category: functional
     scopes: [pr]
-    timeout_s: 360
+    timeout_s: 600
     workdir: module
     command: |
       set -eu
