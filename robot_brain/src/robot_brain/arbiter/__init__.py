@@ -192,11 +192,18 @@ def parse_yes_no(text: str) -> bool | None:
     return None
 
 
+def _generic_denial(text: str) -> bool:
+    """“取消吧”“不要了”仍是否定回答。“取消巡检”“别跟了”可以只指某项动作。"""
+    t = text.lower().rstrip("啊呀吧啦哦呢嘞噢嘛")
+    stem = t.removesuffix("了")
+    return t in _NO or stem in _NO or stem in _NO_INSIDE
+
+
 def reserved_reply(text: str, *, cancel: bool) -> bool:
     """不允许用是非回答发起动作。“取消巡检”这类短句也会被理解为否，只可注册为取消。"""
     answer = parse_yes_no(text)
     if cancel and answer is False:
-        return text.lower() in _NO
+        return _generic_denial(text)
     return answer is not None
 
 
@@ -331,6 +338,7 @@ class Arbiter(Component):
         self._resume_asks = 0
         self.resume_asked = False            # 挂起的这个任务已经问过一次：不再问
         self.consulting = 0                  # 在等判断服务的那句话的序号；0 = 没有在等
+        self._consult_canceled: set[str] = set()  # 此次判断还没返回时点名取消的能力
         catalog.listeners.append(lambda: self.inbox.put("snapshot.changed"))
         executor.listeners.append(lambda what: self.inbox.put("snapshot.changed"))
 
@@ -526,24 +534,7 @@ class Arbiter(Component):
             return  # 叫停前排队的指令不能在停止后或下一次连接时执行
         utt = data["utterance"]
         phrase = bare(str(utt.get("text", "")))
-        cancel = self.config.cancel_commands.get(phrase)
         admitted = self._admit(data) if data.get("via") == "voice" else "text"
-        if cancel:
-            seq = self.executor.motion_sequence()
-            if seq and any(p.cap.id == cancel and (p.key == seq.current or len(seq.steps) == 1)
-                           for p in seq.steps):
-                # 只撤这一段。step.end 会收尾所属任务，不动挂起任务或其他规划轮次。
-                self.utt_seq += 1
-                self.executor.cancel_motion(seq, self.utt_seq)
-            elif admitted is not None:
-                self.utt_seq += 1
-                # 没有匹配的运动时，“不要了”等否定回答仍可否决待确认动作。
-                if self.confirm and (parse_yes_no(phrase) is False
-                                     or any(p.cap.id == cancel for p in self.confirm.steps)):
-                    self._resolve_confirm(False)
-                else:
-                    self._say("我没有在执行这项动作。")
-            return
         if admitted is None:
             log.info("没唤醒的语音，不当指令")
             return
@@ -552,6 +543,9 @@ class Arbiter(Component):
             {"kind": "heard", "source": "user", "utterance": utt, "via": data.get("via", "text")},
             source="user",
         )
+        if cancel := self.config.cancel_commands.get(phrase):
+            self._cancel_command(cancel, phrase, answer_only=admitted == "answer")
+            return
         if self.confirm is not None:
             yes = parse_yes_no(utt.get("text", ""))
             if yes is not None:
@@ -574,6 +568,9 @@ class Arbiter(Component):
                 return
             self._resolve_confirm(False, notify=False)  # 其他话视为新指令，取消待确认（这一轮随后取消）
         elif self.ask is not None:
+            if phrase in self.config.confirm_commands:
+                self._say("请先结束当前任务。")
+                return
             ask, self.ask = self.ask, None
             if ask.timer is not None:
                 ask.timer.cancel()
@@ -593,6 +590,26 @@ class Arbiter(Component):
                 # 只问一次：问过以后说了别的话，按新指令处理，挂起的作废、不再问
                 self._drop_suspended("问过要不要接着做，用户说了别的事，不接着做了")
         self._new_instruction(utt)
+
+    def _cancel_command(self, cid: str, phrase: str, *, answer_only: bool) -> None:
+        declined = self.confirm is not None and (
+            _generic_denial(phrase) or any(p.cap.id == cid for p in self.confirm.steps)
+        )
+        if declined:
+            self._resolve_confirm(False)
+        # 仅因等待回答而放进来的语音不能撤销正在执行的动作。
+        if answer_only:
+            return
+        seq = self.executor.motion_sequence()
+        if seq and any(p.cap.id == cid and (p.key == seq.current or len(seq.steps) == 1) for p in seq.steps):
+            # step.end 会收尾所属任务，不动挂起任务或其他规划轮次。
+            self.utt_seq += 1
+            self.executor.cancel_motion(seq, self.utt_seq)
+        elif self.consulting and self.consulting == self.utt_seq:
+            # 还不知道这次判断会选中哪个动作，只拦截点名取消的能力。
+            self._consult_canceled.add(cid)
+        elif not declined:
+            self._say("我没有在执行这项动作。")
 
     def _dismiss(self, utt: dict[str, Any]) -> None:
         """用户让退下 / 别说了：停嘴，回到等唤醒词的状态。
@@ -655,6 +672,7 @@ class Arbiter(Component):
         if decision.kind == ASK and self.fast.judge is not None and self.fast.judge.ready:
             # 判断服务选动作要等 150～400 ms：另起任务，不占住事件循环（唤醒必须能插队）
             self.consulting = self.utt_seq
+            self._consult_canceled.clear()
             self._spawn(self._consult(self.utt_seq, utt, decision))
             return
         if self._fast_act(utt, decision):
@@ -711,6 +729,9 @@ class Arbiter(Component):
             log.info("这句的判断服务结果晚了，用户又说了话或者唤醒了：丢掉")
             return
         utt, decision = data["utt"], data["decision"]
+        if any(m.cap.id in self._consult_canceled for m in decision.matches):
+            self._say(self.config.lines.canceled)
+            return
         if self._fast_act(utt, decision):
             return
         self._slow_instruction(utt)

@@ -630,6 +630,43 @@ class LocalCommandTest(CoreCase):
         await self.until(lambda: "我没有在执行这项动作。" in self.said)
         self.assertTrue(self.rt.motion_active())
 
+    async def test_scoped_cancel_requires_admitted_voice(self):
+        senses = self.core.senses
+        senses.wake("kws", wake_id=41, stamp_ns=1_000_000_000)
+        senses.hear("开始动作", via="voice", wake_id=41)
+        await self.until(lambda: self.arb.confirm is not None)
+        senses.hear("好", via="voice")
+        await self.until(lambda: self.rt.motion_active())
+        with patch.object(self.arb.executor, "cancel_motion", wraps=self.arb.executor.cancel_motion) as cancel:
+            for wid, start in ((0, None), (40, None), (41, 100_000_000_000)):
+                senses.hear("结束动作", via="voice", wake_id=wid, speech_start_ns=start)
+            await self.until(lambda: not len(self.arb.inbox))
+            cancel.assert_not_called()
+            self.assertTrue(self.rt.motion_active())
+            senses.hear("结束动作", via="voice", wake_id=41, speech_start_ns=2_000_000_000)
+            await self.until(lambda: self.arb.config.lines.canceled in self.said)
+            cancel.assert_called_once()
+        self.assertFalse(self.rt.motion_active())
+
+    async def test_unmatched_cancel_only_filters_matching_judge_results(self):
+        walk = next(c for c in self.core.catalog.items.values() if c.standard_id == "motion.move_relative")
+        for target in (walk.id, "body:jump"):
+            with self.subTest(target=target):
+                judge = GateJudge(walk.title)
+                self.arb.fast = FastBrain(self.core.catalog, judge)
+                self.arb.config.cancel_commands = {"结束动作": target}
+                self.core.senses.hear("往前走一米")
+                await asyncio.wait_for(judge.asked.wait(), 2)
+                self.core.senses.hear("结束动作")
+                await self.until(lambda: not len(self.arb.inbox))
+                judge.release.set()
+                await self.until(lambda: not self.arb.consulting)
+                if target == walk.id:
+                    self.assertIsNone(self.task)
+                else:
+                    await self.until(lambda: self.rt.motion_active())
+        self.assertEqual([cid for _, cid, _ in self.rt.submitted], ["move_relative"])
+
     async def test_scoped_cancel_escalates_if_halt_is_not_confirmed(self):
         self.rt.cancel_halted = False
         self.rt.state_file = Path(self.tmp) / "latch.json"
@@ -653,6 +690,11 @@ class LocalCommandTest(CoreCase):
         self.core.senses.hear("认识一下")
         await self.until(lambda: self.arb.ask is not None)
         other, ask = self.task, self.arb.ask
+        with patch.object(self.arb.executor, "cancel_motion", wraps=self.arb.executor.cancel_motion) as cancel:
+            self.core.senses.hear("结束动作", via="voice")
+            await self.until(lambda: not len(self.arb.inbox))
+            cancel.assert_not_called()
+            self.assertIs(self.arb.ask, ask)
         self.core.senses.hear("结束动作")
         await self.until(lambda: not self.rt.motion_active() and not motion.pending())
         self.assertIs(self.task, other)
@@ -681,7 +723,8 @@ class LocalCommandTest(CoreCase):
 
     def test_validate_exact_phrases(self):
         for table in ("confirm_commands", "cancel_commands"):
-            for text in ("赶快停下", "快停止。", "停止巡检", "取消", "不要", "好的", "往左走一米", "往右走１米"):
+            for text in ("赶快停下", "快停止。", "停止巡检", "取消", "不要", "好的", "取消吧", "不要了",
+                         "往左走一米", "往右走１米"):
                 with self.subTest(table=table, text=text), self.assertRaises(ValueError):
                     core_mod.load_config({"fast": {table: {text: "body:jump"}}})
         for fast in ({"confirm_commands": {"停下": "body:jump"}},
@@ -727,14 +770,15 @@ class ConfirmTest(CoreCase):
         for denial in ("取消", "取消吧", "不要了"):
             with self.subTest(denial=denial):
                 self.said.clear()
-                arb.config.cancel_commands = {"结束巡检": "body:sit", denial: "body:sit"}
+                arb.config.cancel_commands = {"取消巡检": "body:sit", "结束巡检": "body:sit", denial: "body:sit"}
                 self.script(calls(("done", {"outcome": "abandoned", "steps": [], "reply": "不跳了"})))
                 self.core.senses.hear("跳一下")
                 await self.until(lambda: arb.confirm is not None)
                 pending = arb.confirm
-                self.core.senses.hear("结束巡检")
-                await self.until(lambda: "我没有在执行这项动作。" in self.said)
-                self.assertIs(arb.confirm, pending)
+                for phrase in ("取消巡检", "结束巡检"):
+                    self.core.senses.hear(phrase)
+                    await self.until(lambda: not len(arb.inbox))
+                    self.assertIs(arb.confirm, pending)
                 self.core.senses.hear(denial)
                 await self.finished()
                 self.assertIsNone(arb.confirm)
@@ -771,6 +815,24 @@ class ConfirmTest(CoreCase):
 
 
 class AskTest(CoreCase):
+    async def test_local_command_cannot_answer_planner_question(self):
+        arb = self.core.arbiter
+        arb.config.confirm_commands = {"开始巡检": "body:jump"}
+        self.model.steps += [calls(("ask", {"question": "去哪儿？"})), say("去厨房。")]
+        self.core.senses.hear("去那边看看")
+        await self.until(lambda: arb.ask is not None)
+        ask = arb.ask
+        self.core.senses.hear("开始巡检")
+        await self.until(lambda: not len(arb.inbox))
+        self.assertIs(arb.ask, ask)
+        self.assertFalse(ask.timer.cancelled())
+        self.assertIn("请先结束当前任务。", self.said)
+        self.assertIsNone(arb.confirm)
+        self.core.senses.hear("厨房")
+        await self.finished()
+        self.assertEqual(self.said[-1], "去厨房。")
+        self.assertFalse(self.rt.submitted)
+
     async def test_answer_goes_back_to_same_round(self):
         self.model.steps += [
             calls(("ask", {"question": "去哪儿？"})),
@@ -1408,6 +1470,19 @@ class ResumeTest(CoreCase):
     def plans(self) -> list[str]:
         return [e.data["content"][0]["text"] for e in self.planner.log.entries
                 if e.type == "user" and e.data.get("origin") == "plan"]
+
+    async def test_named_cancel_leaves_resume_question_intact(self):
+        arb = self.core.arbiter
+        arb.config.cancel_commands = {"取消巡检": "body:jump"}
+        cruise = await self.cruise_then_wake()
+        await self.until(lambda: arb.confirm is not None and arb.confirm.resume)
+        question = arb.confirm
+        self.core.senses.hear("取消巡检")
+        await self.until(lambda: not len(arb.inbox))
+        self.assertIs(arb.confirm, question)
+        self.assertIs(arb.suspended, cruise)
+        self.core.senses.hear("不要")
+        await self.until(lambda: arb.suspended is None)
 
     async def test_scoped_cancel_preserves_suspended_cruise(self):
         arb = self.core.arbiter
