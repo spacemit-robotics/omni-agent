@@ -122,6 +122,7 @@ class Confirm:
     budget: bool                     # 是不是超预算的确认
     review_after_s: float | None
     timer: asyncio.TimerHandle | None = None
+    local_epoch: str | None = None   # 本地确认绑定提问当时的本体租约
     resume: bool = False             # 问的是要不要接着做挂起的任务，不是慢脑提议的动作
     asked: float = field(default_factory=time.monotonic)  # 发问的时刻
 
@@ -360,6 +361,11 @@ class Arbiter(Component):
 
     def handle(self, msg: Msg) -> None:
         kind, data = msg.kind, msg.data
+        if self.confirm and self.confirm.local_epoch is not None:
+            blockers = self.executor.blockers()
+            if blockers or self.confirm.local_epoch != self.executor.body_state().get("epoch"):
+                log.info("取消本地确认 %s：%s", self.confirm.task_id, blockers[0] if blockers else "本体租约已变更")
+                self._resolve_confirm(False)
         if kind == "wake":
             self._wake(data)
         elif kind == "text.stop":
@@ -546,6 +552,9 @@ class Arbiter(Component):
             self._dismiss(utt)  # "退下 / 闭嘴"：在等确认、等回答时说也一样，不当回答送给慢脑
             return
         if self.confirm is not None:
+            if admitted == "answer" and self.confirm.local_epoch is not None:
+                self._resolve_confirm(False)
+                return
             if admitted == "answer":
                 # 只因为在等确认才放进来的语音（没唤醒、也不是刚说完话时开口的）：只认是 / 否，
                 # 别的多半是周围的人在说话，丢掉；确认接着等，超时按否
@@ -802,12 +811,24 @@ class Arbiter(Component):
             else:
                 self._fast_stop(decision)
             return True
-        if decision.kind != ACT or not decision.matches:
+        if decision.kind == "reply":
+            self._say(decision.reason)
+            return True
+        if decision.kind == "confirm":
+            if len(decision.matches) != 1 or not self.executor.body_state().get("epoch"):
+                self._say(self.config.lines.cannot_move.format(reason=self.config.lines.blocked_ready))
+                return True
+            cap = decision.matches[0].cap
+            if (self.authority.check("planner", cap).verdict != CONFIRM
+                    or cap.id in self.authority.config.exclude.get("fast", [])):
+                self._say(self.config.lines.cannot_move.format(reason=cap.title))
+                return True
+        elif decision.kind != ACT or not decision.matches:
             log.info("快脑交慢脑（%s）", decision.reason.partition("：")[0])
             return False
         planned: list[Planned] = []
         for m in decision.matches:
-            if self.authority.check("fast", m.cap).verdict != EXECUTE:
+            if decision.kind == ACT and self.authority.check("fast", m.cap).verdict != EXECUTE:
                 log.info("快脑认出了 %s，但限权不让它直接执行", m.cap.title)
                 return False
             planned.append(Planned("", m.cap, m.args, None))
@@ -820,7 +841,7 @@ class Arbiter(Component):
             log.info("口令点名的 %s 现在不能用（%s）", off.id, off.unavailable_reason)
             self._say(self.config.lines.cannot_move.format(reason=off.unavailable_reason or off.title))
             return True
-        self._fast_run(utt, planned)
+        self._fast_run(utt, planned, confirm=decision.kind == "confirm")
         return True
 
     def _cannot_move(self, blockers: list[str]) -> str:
@@ -871,18 +892,24 @@ class Arbiter(Component):
         else:
             self.inbox.put("cancel.unconfirmed", {"result": result, "asked_stop": True})
 
-    def _fast_run(self, utt: dict[str, Any], planned: list[Planned]) -> None:
+    def _fast_run(self, utt: dict[str, Any], planned: list[Planned], *, confirm: bool = False) -> None:
         """建任务、执行。快脑的动作抢占正在执行的慢脑任务（以最新意图为准）。"""
         cur = self.task
         if cur is not None and not cur.ended and cur is not self.suspended:
             self._cancel_round()
             self.tasks.finish(cur, SUPERSEDED, note="被快脑直接执行的动作取代", tell=True)
         task = self.tasks.new("fast", utt)
-        log.info("快脑直接执行 %s", "、".join(p.cap.id for p in planned))
         self.task = task
         self.round_active = False
         self.heard_at = time.monotonic()
         self.stall_said = 0
+        if confirm:
+            self._ask_confirm(task, "local-" + task.task_id, planned, False, None)
+            return
+        self._execute_fast(task, planned)
+
+    def _execute_fast(self, task: Task, planned: list[Planned]) -> None:
+        log.info("快脑执行 %s", "、".join(p.cap.id for p in planned))
         if self.config.ack_fast:
             self._say(self.config.lines.ack, task)  # 先说一句固定短应答
         for p, key in zip(planned, self.executor.new_keys(len(planned))):
@@ -1059,7 +1086,8 @@ class Arbiter(Component):
             checks = [c for p in planned for c in p.cap.operator_checks]
             if checks:
                 question += lines.confirm_checks.format(checks="、".join(checks))
-        c = Confirm(task.task_id, task.plan_id or "", call_id, planned, budget, review)
+        epoch = self.executor.body_state()["epoch"] if task.source == "fast" else None
+        c = Confirm(task.task_id, task.plan_id or "", call_id, planned, budget, review, local_epoch=epoch)
         self._arm_confirm(c, self.config.confirm_timeout_s)
         self.confirm = c
         self._say(question, task)
@@ -1105,6 +1133,18 @@ class Arbiter(Component):
                 self._drop_suspended("用户没回答，不接着做了" if timeout else "用户说不接着做了")
             return
         task = self.task
+        if c.local_epoch is not None:
+            if task is None or task.task_id != c.task_id or task.ended:
+                return
+            cap = self.catalog.get(c.steps[0].cap.id)
+            if (not approved or not notify or self.executor.blockers()
+                    or c.local_epoch != self.executor.body_state().get("epoch")
+                    or cap is None or cap != c.steps[0].cap or not cap.available
+                    or self.authority.check("planner", cap).verdict != CONFIRM):
+                self.tasks.finish(task, ABANDONED, note="口令未确认或执行条件已改变", tell=True)
+                return
+            self._execute_fast(task, c.steps)
+            return
         if task is None or task.task_id != c.task_id or task.plan_id != c.plan_id or task.ended or not notify:
             return
         data: dict[str, Any] = {"call_id": c.call_id, "approved": approved}

@@ -28,7 +28,7 @@ from robot_brain.catalog import Catalog
 from robot_brain.component import Component, serve
 from robot_brain.executor import Executor, ExecutorConfig
 from robot_brain.expression import Expression
-from robot_brain.fast import FastBrain, bare, beyond_problem, misheard_problem, phrase_problem
+from robot_brain.fast import FastBrain, bare, beyond_problem, misheard_problem, numbers, phrase_problem
 from robot_brain.fast.judge import JudgeConfig, JudgeLink
 from robot_brain.ids import boot_tag
 from robot_brain.memory import Memory, MemoryConfig
@@ -78,6 +78,10 @@ class CoreFast:
     # 口令表：整句 → 能力 id，或者 "stop"（"跟着我" → "body:follow_person"，"别跟了" → "stop"）。
     # 不问判断服务和慢脑，之后的限权、控制权、抢占、叫停和别的快脑指令完全一样。
     phrases: dict[str, str] = field(default_factory=dict)
+    # 自定义动作词表。exact 关闭通用动作语法，保留明确叫停和可选的判断服务。
+    exact: bool = False
+    replies: dict[str, str] = field(default_factory=dict)
+    confirm_phrases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -157,14 +161,24 @@ def load_config(raw: dict[str, Any]) -> CoreConfig:
         if why := beyond_problem(word):
             raise ValueError(f"fast.beyond 的 {word!r} 不对：{why}")
     misheard = {bare(heard) for heard in fast.misheard}
-    for phrase, target in fast.phrases.items():
-        why = phrase_problem(phrase, target)
-        if not why and bare(phrase) in misheard:
-            why = "听错表里也有这一句"
-        if not why and target != "stop" and parse_yes_no(phrase) is not None:
-            why = "这是回答确认用的话"
-        if why:
-            raise ValueError(f"fast.phrases 的「{phrase}」这一行不对：{why}")
+    seen = {}
+    for table, entries in (("phrases", fast.phrases), ("confirm_phrases", fast.confirm_phrases),
+                           ("replies", fast.replies)):
+        for phrase, target in entries.items():
+            key = numbers.normalize(bare(phrase))
+            why = phrase_problem(phrase, "reply:text" if table == "replies" else target,
+                                 exact=fast.exact and table == "phrases")
+            if table != "phrases" and (not isinstance(target, str) or not target.strip() or target == "stop"):
+                why = "需要指定能力或答复"
+            if key in seen and seen[key] != (table, target):
+                why = "规范化后与另一条口令冲突"
+            seen[key] = (table, target)
+            if not why and bare(phrase) in misheard:
+                why = "听错表里也有这一句"
+            if not why and target != "stop" and parse_yes_no(phrase) is not None:
+                why = "这是回答确认用的话"
+            if why:
+                raise ValueError(f"fast.{table} 的「{phrase}」这一行不对：{why}")
     _check_lines(config.lines)
     return config
 
@@ -250,7 +264,8 @@ def build(config: CoreConfig | None = None, *, body: BodyConfig | None = None,
     else:
         brain = FastBrain(catalog, judge, labels=config.fast.judge_labels,
                           misheard={} if config.text_socket else config.fast.misheard,
-                          beyond=config.fast.beyond, phrases=config.fast.phrases)
+                          beyond=config.fast.beyond, phrases=config.fast.phrases, exact=config.fast.exact,
+                          replies=config.fast.replies, confirm_phrases=config.fast.confirm_phrases)
     tasks = Tasks(memory_, inbox, tag=tag)
     link = PlannerLink(inbox, planner or PlannerLinkConfig(socket=config.planner_socket))
     arbiter_ = Arbiter(

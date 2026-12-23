@@ -147,6 +147,45 @@ class FastActTest(CoreCase):
         assert task is not None and task.source == "fast", task
         return task
 
+    async def test_local_confirmation_and_reply(self):
+        arb = self.core.arbiter
+        arb.fast = FastBrain(self.core.catalog, confirm_phrases={"跳一下": "body:jump"},
+                             replies={"表演": "表演哪个？"})
+        self.core.senses.hear("表演")
+        await self.until(lambda: "表演哪个？" in self.said)
+        for answer in ("取消", "确认"):
+            self.core.senses.hear("跳一下")
+            await self.until(lambda: arb.confirm is not None)
+            self.assertFalse(self.rt.submitted)
+            self.assertIn("原地跳一下", self.said[-1])
+            self.core.senses.hear(answer)
+            await self.until(lambda: arb.confirm is None and self.fast_task().ended)
+        self.assertEqual([c for _, c, _ in self.rt.submitted], ["jump"])
+        self.assertFalse(self.model.by("planning"))
+
+    async def test_local_confirmation_is_bound_to_lease(self):
+        arb = self.core.arbiter
+        arb.fast = FastBrain(self.core.catalog, confirm_phrases={"跳一下": "body:jump"})
+        self.core.senses.hear("跳一下")
+        await self.until(lambda: arb.confirm is not None)
+        arb.confirm.local_epoch = "old-lease"
+        self.core.senses.hear("确认")
+        await self.until(lambda: arb.confirm is None)
+        self.assertFalse(self.rt.submitted)
+
+    async def test_local_confirmation_expires_and_stop_cancels(self):
+        arb = self.core.arbiter
+        arb.fast = FastBrain(self.core.catalog, confirm_phrases={"跳一下": "body:jump"})
+        self.core.senses.hear("跳一下")
+        await self.until(lambda: arb.confirm is not None)
+        await self.until(lambda: arb.confirm is None)
+        self.assertTrue(self.fast_task().ended)
+        self.core.senses.hear("跳一下")
+        await self.until(lambda: arb.confirm is not None)
+        self.core.senses.hear("停下")
+        await self.until(lambda: arb.confirm is None)
+        self.assertFalse(self.rt.submitted)
+
     async def test_command_is_executed_without_the_planner(self):
         self.core.senses.hear("往前走一米")
         await self.until(lambda: self.core.arbiter.task is not None and self.core.arbiter.task.source == "fast"

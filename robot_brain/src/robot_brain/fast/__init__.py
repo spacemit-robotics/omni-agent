@@ -80,16 +80,17 @@ def beyond_problem(word: str) -> str:
     return ""
 
 
-def phrase_problem(phrase: str, target: str) -> str:
+def phrase_problem(phrase: str, target: str, *, exact: bool = False) -> str:
     """`[core.fast.phrases]` 的一行写得对不对；不对回原因，对回空串。
 
-    左边不能抢走语法已经认得的说法：指令还是那个指令，叫停只能还是叫停。"""
+    默认保留语法已有的说法。整句模式也禁止把叫停映射为动作。"""
     if not isinstance(phrase, str) or not bare(phrase):
         return "要是非空的字"
     if not isinstance(target, str) or (target != STOP_LABEL and not target.partition(":")[2].strip()):
         return f"右边要是能力 id（body:...）或者 {STOP_LABEL}"
     key = numbers.normalize(bare(phrase))
-    if grammar.parse(key) is not None or grammar.is_dismiss(key) or (target != STOP_LABEL and grammar.is_stop(key)):
+    if (not exact and (grammar.parse(key) is not None or grammar.is_dismiss(key))) or (
+            target != STOP_LABEL and grammar.is_stop(key)):
         return f"「{phrase}」本来就是一句认得的指令，不能改成别的"
     return ""
 
@@ -125,7 +126,9 @@ class FastBrain(Component):
 
     def __init__(self, catalog: Catalog, judge: JudgeLink | None = None,
                  labels: dict[str, str] | None = None, misheard: dict[str, str] | None = None,
-                 beyond: list[str] | None = None, phrases: dict[str, str] | None = None) -> None:
+                 beyond: list[str] | None = None, phrases: dict[str, str] | None = None,
+                 exact: bool = False, replies: dict[str, str] | None = None,
+                 confirm_phrases: dict[str, str] | None = None) -> None:
         self.catalog = catalog
         self.judge = judge
         # 选项的措辞由 deploy 按能力配；没配的用能力标题。
@@ -136,6 +139,9 @@ class FastBrain(Component):
         # 这台机器人标准词表以外的动作词：句子里有就交慢脑。长的在前，原因里记的是最具体的那个
         self.beyond = tuple(sorted({bare(w) for w in beyond or ()}, key=lambda w: (-len(w), w)))
         # 口令表：整句 → 能力 id 或 STOP_LABEL。标准词表没有的能力（跟随、巡检）靠它离线用
+        self.exact = exact
+        self.replies = {numbers.normalize(bare(k)): v for k, v in (replies or {}).items()}
+        self.confirm_phrases = {numbers.normalize(bare(k)): v for k, v in (confirm_phrases or {}).items()}
         self.phrases = {numbers.normalize(bare(said)): target for said, target in (phrases or {}).items()}
 
     def _heard(self, text: str) -> str:
@@ -148,7 +154,10 @@ class FastBrain(Component):
 
     def dismisses(self, text: str) -> bool:
         """这句话是不是让机器人别说了、回到等唤醒（"退下""闭嘴"，`grammar.is_dismiss`）。听错表照常先过一遍。"""
-        return grammar.is_dismiss(numbers.normalize(self._heard(text)))
+        norm = numbers.normalize(self._heard(text))
+        if self.exact and bare(norm) in self.phrases:
+            return False
+        return grammar.is_dismiss(norm)
 
     def decide(self, text: str) -> Decision:
         started = time.monotonic()
@@ -165,6 +174,10 @@ class FastBrain(Component):
             return Decision(STOP, norm, "stop：明确的停止口令")
         if target is not None:
             return self._named(norm, target)
+        if bare(norm) in self.replies:
+            return Decision("reply", norm, self.replies[bare(norm)])
+        if bare(norm) in self.confirm_phrases:
+            return self._named(norm, self.confirm_phrases[bare(norm)], confirm=True)
         stop_words = grammar.is_stop(norm)
         stop = not ask and stop_words
         hit = rules.intercept(norm, judge=ask, stop=stop_words, beyond=self.beyond)
@@ -172,12 +185,14 @@ class FastBrain(Component):
             return Decision(SLOW, norm, f"{hit[0]}：{hit[1]}")
         if ask:
             # 判断服务选动词，语法抽数值：把语法结果带着，选中能力后填参数
-            hint = grammar.parse(norm)
+            hint = None if self.exact else grammar.parse(norm)
             if hint is not None and (why := self._outside(hint)):
                 # 语法已经认出是白名单外的事（例如去某个地方）：不问判断服务。它只能在白名单里挑，
                 # 问了就会硬挑一个，把该给慢脑的话接走
                 return Decision(SLOW, norm, why)
             return Decision(ASK, norm, "", hint=hint)
+        if self.exact:
+            return Decision(SLOW, norm, "phrase：没有匹配的整句口令")
         if stop:
             return Decision(STOP, norm, "stop：语法认出是叫停")
         want = grammar.parse(norm)
@@ -185,17 +200,17 @@ class FastBrain(Component):
             return Decision(SLOW, norm, "grammar：语法认不出明确的动作")
         return self._resolve(norm, want)
 
-    def _named(self, norm: str, cap_id: str) -> Decision:
-        """口令点名的能力。要确认的（风险高于 normal）、参数补不齐的照旧交慢脑；暂时不能用的也选中，由仲裁器说原因。"""
+    def _named(self, norm: str, cap_id: str, *, confirm: bool = False) -> Decision:
+        """普通口令仅匹配 normal，确认口令仅匹配 elevated。可用性与限权由仲裁器复核。"""
         cap = self.catalog.items.get(cap_id)
         if cap is None:
             return Decision(SLOW, norm, f"catalog：目录里没有口令点名的 {cap_id}")
-        if cap.risk != "normal":
+        if cap.risk != ("elevated" if confirm else "normal"):
             return Decision(SLOW, norm, f"risk：{cap.title}是 {cap.risk}，快脑不直接执行")
         filled, err = check_args(cap.input_schema, {})
         if err:
             return Decision(SLOW, norm, f"args：{cap.title} 的参数对不上（{err}）")
-        return Decision(ACT, norm, "", (Match(cap, filled, "phrase：口令点名"),), 1.0)
+        return Decision("confirm" if confirm else ACT, norm, "", (Match(cap, filled, "phrase：口令点名"),), 1.0)
 
     async def consult(self, decision: Decision, text: str) -> Decision:
         """把一句话交给判断服务定动词（`decide` 返回 ask 时调用）。

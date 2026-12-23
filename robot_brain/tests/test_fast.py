@@ -412,6 +412,16 @@ class PhraseTest(unittest.TestCase):
                                   dict(extra, capability_id="jump", title="跳", risk_class="elevated")]
         return make_brain(caps, phrases=PhraseTest.TABLE, **kw)
 
+    def test_exact_routes_do_not_reinterpret_unmatched_commands(self):
+        brain = self.brain(exact=True, confirm_phrases={"表演一次": "body:jump"}, replies={"表演": "哪一个？"})
+        self.assertEqual(brain.decide("表演").kind, "reply")
+        self.assertEqual(brain.decide("表演一次").kind, "confirm")
+        self.assertEqual(brain.decide("跳一下").kind, SLOW)
+        self.assertEqual(brain.decide("往前走一米").kind, SLOW)
+        self.assertEqual(brain.decide("停下").kind, STOP)
+        self.assertTrue(phrase_problem("停下", "body:follow", exact=True))
+        self.assertFalse(phrase_problem("胸前挥手", "body:follow", exact=True))
+
     def test_whole_sentence_picks_the_capability_or_stops(self):
         class Judge:
             ready, config, max_options = True, JudgeConfig(), 64
