@@ -257,6 +257,12 @@ judge_intent_threshold = 0.5      # 选中的能力自己的概率至少这么�
 # 否则核心不启动。
 [core.fast.misheard]
 "好下" = "趴下"
+# 口令表：标准词表以外的能力，给它几句固定口令，不接大模型也能用。整句去掉标点后完全一样才算。
+# 右边写能力 id，或者写 "stop"（和说"停下"一样，正在做的动作全停）。参数要都能省略，风险要是 normal，
+# elevated 的照旧交慢脑确认。左边不能是快脑本来认得的指令，否则核心不启动。
+[core.fast.phrases]
+"开始巡检" = "body:inspect"
+"结束巡检" = "stop"
 
 [core.memory]                     # 记忆：存在 /var/lib/omni-agent/core/memory.db
 keep_days = 30                    # 做过的、听到的、说过的留多少天；10 万条约 30 MB，按存储空间配

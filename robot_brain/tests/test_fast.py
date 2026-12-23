@@ -6,7 +6,7 @@
 import unittest
 
 from robot_brain.catalog import from_body
-from robot_brain.fast import ACT, SLOW, STOP, FastBrain, beyond_problem, misheard_problem
+from robot_brain.fast import ACT, SLOW, STOP, FastBrain, beyond_problem, misheard_problem, phrase_problem
 from robot_brain.fast import grammar, numbers, rules
 from robot_brain.fast.judge import JudgeConfig, Verdict
 
@@ -396,6 +396,52 @@ class MisheardTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不是快脑认得", misheard_problem("好下", "比个心"))  # 换了也没用，多半写错了字
         self.assertIn("非空", misheard_problem("。", "趴下"))
         self.assertIn("非空", misheard_problem("好下", 3))
+
+
+class PhraseTest(unittest.TestCase):
+    """口令表：整句点名标准词表以外的能力，或者当作叫停。"""
+
+    TABLE = {"跟着我": "body:follow", "跟我走两步": "body:follow", "跳一下": "body:jump", "去厨房": "body:gone",
+             "走一段": "body:move_relative", "别跟了": "stop"}
+
+    @staticmethod
+    def brain(**kw):
+        extra = {"version": "1", "kind": "motion", "description": "", "expected_effects": [], "resumable": False,
+                 "input_schema": {"type": "object", "properties": {}}, "max_duration_s": 60, "available": True}
+        caps = standard_caps() + [dict(extra, capability_id="follow", title="跟随", risk_class="normal"),
+                                  dict(extra, capability_id="jump", title="跳", risk_class="elevated")]
+        return make_brain(caps, phrases=PhraseTest.TABLE, **kw)
+
+    def test_whole_sentence_picks_the_capability_or_stops(self):
+        class Judge:
+            ready, config, max_options = True, JudgeConfig(), 64
+
+        for judge in (None, Judge()):        # 口令不问判断服务
+            brain = self.brain(judge=judge)
+            for text in ("跟着我", "跟着我。", " 跟着，我！", "跟我走二步", "跟我走2步"):
+                with self.subTest(text=text, judge=judge is not None):
+                    d = brain.decide(text)
+                    self.assertEqual((d.kind, [m.cap.id for m in d.matches]), (ACT, ["body:follow"]))
+            self.assertEqual(brain.decide("别跟了。").kind, STOP)
+        for text in ("他跟着我", "你会跟着我吗", "别跟着我"):
+            with self.subTest(text=text):
+                self.assertEqual(self.brain().decide(text).kind, SLOW)
+
+    def test_risky_unknown_or_incomplete_ones_go_to_the_planner(self):
+        for text, why in (("跳一下", "risk"), ("去厨房", "catalog"), ("走一段", "args")):
+            with self.subTest(text=text):
+                d = self.brain().decide(text)
+                self.assertEqual((d.kind, d.reason.partition("：")[0]), (SLOW, why))
+
+    def test_table_rows_are_checked(self):
+        for phrase, target in (("跟着我", "body:follow"), ("别跟了", "stop"), ("停止跟随", "stop"), ("取消", "stop")):
+            self.assertEqual(phrase_problem(phrase, target), "")
+        for phrase in ("往前走", "往左走一米", "赶快停下", "停止跟随", "退下"):
+            self.assertIn("本来就是", phrase_problem(phrase, "body:follow"))
+        self.assertIn("本来就是", phrase_problem("坐下", "stop"))
+        self.assertIn("非空", phrase_problem("。", "stop"))
+        for target in ("follow", "body:", "body: ", "", 3):
+            self.assertIn("能力 id", phrase_problem("跟着我", target))
 
 
 class BaselineOnCommandsTest(unittest.TestCase):

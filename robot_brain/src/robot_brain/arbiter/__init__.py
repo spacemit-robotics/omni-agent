@@ -311,6 +311,7 @@ class Arbiter(Component):
         self.dismissed = False               # 用户让退下了：下一次唤醒之前不开追问窗口
         self.wake_stamp_ns: int | None = None  # 这次唤醒的时刻（语音前端的单调时钟）
         self.wake_local = 0.0                # 本机收到这次唤醒的时刻
+        self.wake_unanswered = False         # 这次唤醒停下了动作，用户还没再开口，也还没跟他说停下了
         self.utt_seq = 0                     # 第几句指令：判断服务复核的结果晚了就不算
         self.suspended: Task | None = None   # 唤醒打断、等插进来的事做完再问要不要接着做的任务
         self._plan_lock = asyncio.Lock()     # 一次只发一个 plan（_send_plan）
@@ -421,6 +422,7 @@ class Arbiter(Component):
             if not data.get("up"):
                 log.warning("和判断服务断开，快脑先只用规则和语法")
         elif kind == "cancel.unconfirmed":
+            self.wake_unanswered = False
             lines = self.config.lines
             if data.get("result") == RUNS_ON:  # 没有急停：那个动作自己做完，它后面的步骤不做了
                 self._say(lines.stop_runs_on if data.get("asked_stop") else
@@ -432,6 +434,7 @@ class Arbiter(Component):
         elif kind == "tick":
             self._check_stall()
             self._offer_resume()
+            self._tell_wake_stop()
         else:
             log.warning("不认识的消息 %s", kind)
             msg.answer(Reply.error("unsupported", kind))
@@ -452,6 +455,7 @@ class Arbiter(Component):
         stamp = data.get("stamp_ns")
         self.wake_stamp_ns = stamp if type(stamp) is int else None
         self.wake_local = time.monotonic()
+        self.wake_unanswered = False
         # 还在等判断服务的那句作废（按句子的序号）：唤醒前说的话，答案晚到也不能再让机器人动
         self.utt_seq += 1
         self.expression.silence()
@@ -471,7 +475,21 @@ class Arbiter(Component):
         if self.suspended is not None:
             self.resume_after = time.monotonic() + self.config.wake_window_s  # 等用户开口，不急着问
         if self.executor.sequences or self.executor.unresolved or self.executor.body_state().get("active_actions"):
+            self.wake_unanswered = True
             self._spawn(self._cancel_all("wake"))
+
+    def _tell_wake_stop(self) -> None:
+        """唤醒停下了动作，之后没听到用户开口（或者后半句没识别出来）：说一声停下了，不让他猜。
+
+        有挂起的任务时由 _offer_resume 问要不要接着做，不重复说。
+        """
+        if not self.wake_unanswered or time.monotonic() - self.wake_local < self.config.wake_window_s:
+            return
+        if self.executor.sequences or self.executor.unresolved:
+            return  # 还在停；没停下来由 cancel.unconfirmed 说
+        self.wake_unanswered = False
+        if self.suspended is None:
+            self._say(self.config.lines.stopped)
 
     def _voice_link(self) -> None:
         """和语音前端断开、或者它收不到声音，就听不到唤醒：不能再动（执行器的 blockers），
@@ -513,6 +531,7 @@ class Arbiter(Component):
         if admitted is None:
             log.info("没唤醒的语音，不当指令")
             return
+        self.wake_unanswered = False
         self.memory.record(
             "heard",
             {"kind": "heard", "source": "user", "utterance": utt, "via": data.get("via", "text")},
@@ -796,6 +815,10 @@ class Arbiter(Component):
         if motion and (blockers := self.executor.blockers()):
             log.info("快脑认出了 %s，但现在不能动（%s）", "、".join(p.cap.id for p in planned), blockers[0])
             self._say(self._cannot_move(blockers))
+            return True
+        if off := next((p.cap for p in planned if not p.cap.available), None):  # 只有口令会点到暂时不能用的能力
+            log.info("口令点名的 %s 现在不能用（%s）", off.id, off.unavailable_reason)
+            self._say(self.config.lines.cannot_move.format(reason=off.unavailable_reason or off.title))
             return True
         self._fast_run(utt, planned)
         return True
