@@ -325,6 +325,30 @@ class PhraseActTest(CoreCase):
         self.assertEqual(self.said, ["停下了。"])
         self.assertEqual((len(self.rt.submitted), self.rt.stops, self.model.by("planning")), (1, [], []))
 
+    async def test_wake_alone_is_answered_once_after_the_window(self):
+        self.arb.config.wake_window_s = 0.3
+        await self.start()
+        self.core.senses.wake("kws", wake_id=42)
+        await self.until(lambda: not self.rt.motion_active())
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.said, [])                               # 先等用户开口
+        await self.until(lambda: self.said)
+        await asyncio.sleep(0.4)
+        self.assertEqual(self.said, ["停下了。"])
+        self.core.senses.wake("kws", wake_id=43)                      # 本来就没在动：不用说
+        await asyncio.sleep(0.4)
+        self.assertEqual(self.said, ["停下了。"])
+
+    async def test_wake_that_could_not_stop_never_claims_it_did(self):
+        self.arb.config.wake_window_s = 0.3
+        await self.start()
+        self.rt.cancel_halted = False
+        self.core.senses.wake("kws", wake_id=42)
+        await self.until(lambda: self.said)
+        await asyncio.sleep(0.4)
+        self.assertEqual((len(self.said), self.rt.stops), (1, ["cancel_timeout"]))   # 升级急停，由失败的话说
+        self.assertNotIn("停下了。", self.said)
+
     async def test_text_ends_it(self):
         await self.start()
         self.core.senses.hear("结束巡检")
