@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable
 
-from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig
+from robot_brain.arbiter import Arbiter, ArbiterConfig, Lines, VisionConfig, parse_yes_no
 from robot_brain.arbiter.inbox import Inbox
 from robot_brain.authority import Authority, AuthorityConfig
 from robot_brain.body import Body, BodyConfig
@@ -28,7 +28,7 @@ from robot_brain.catalog import Catalog
 from robot_brain.component import Component, serve
 from robot_brain.executor import Executor, ExecutorConfig
 from robot_brain.expression import Expression
-from robot_brain.fast import FastBrain, beyond_problem, misheard_problem
+from robot_brain.fast import FastBrain, bare, beyond_problem, misheard_problem, phrase_problem
 from robot_brain.fast.judge import JudgeConfig, JudgeLink
 from robot_brain.ids import boot_tag
 from robot_brain.memory import Memory, MemoryConfig
@@ -75,6 +75,9 @@ class CoreFast:
     # 这台机器人标准词表以外的动作词：句子里有就交慢脑，免得语法只认出同一句里的方向
     # （"向前跳一下"成了往前走）。随机器人变，写在它的模板里；不配就没有这条。
     beyond: list[str] = field(default_factory=list)
+    # 口令表：整句 → 能力 id，或者 "stop"（"跟着我" → "body:follow_person"，"别跟了" → "stop"）。
+    # 不问判断服务和慢脑，之后的限权、控制权、抢占、叫停和别的快脑指令完全一样。
+    phrases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -153,6 +156,15 @@ def load_config(raw: dict[str, Any]) -> CoreConfig:
     for word in fast.beyond:
         if why := beyond_problem(word):
             raise ValueError(f"fast.beyond 的 {word!r} 不对：{why}")
+    misheard = {bare(heard) for heard in fast.misheard}
+    for phrase, target in fast.phrases.items():
+        why = phrase_problem(phrase, target)
+        if not why and bare(phrase) in misheard:
+            why = "听错表里也有这一句"
+        if not why and target != "stop" and parse_yes_no(phrase) is not None:
+            why = "这是回答确认用的话"
+        if why:
+            raise ValueError(f"fast.phrases 的「{phrase}」这一行不对：{why}")
     _check_lines(config.lines)
     return config
 
@@ -238,7 +250,7 @@ def build(config: CoreConfig | None = None, *, body: BodyConfig | None = None,
     else:
         brain = FastBrain(catalog, judge, labels=config.fast.judge_labels,
                           misheard={} if config.text_socket else config.fast.misheard,
-                          beyond=config.fast.beyond)
+                          beyond=config.fast.beyond, phrases=config.fast.phrases)
     tasks = Tasks(memory_, inbox, tag=tag)
     link = PlannerLink(inbox, planner or PlannerLinkConfig(socket=config.planner_socket))
     arbiter_ = Arbiter(

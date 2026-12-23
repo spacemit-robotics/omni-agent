@@ -797,6 +797,10 @@ class Arbiter(Component):
             log.info("快脑认出了 %s，但现在不能动（%s）", "、".join(p.cap.id for p in planned), blockers[0])
             self._say(self._cannot_move(blockers))
             return True
+        if off := next((p.cap for p in planned if not p.cap.available), None):  # 只有口令会点到暂时不能用的能力
+            log.info("口令点名的 %s 现在不能用（%s）", off.id, off.unavailable_reason)
+            self._say(self.config.lines.cannot_move.format(reason=off.unavailable_reason or off.title))
+            return True
         self._fast_run(utt, planned)
         return True
 

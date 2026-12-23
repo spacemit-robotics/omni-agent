@@ -297,6 +297,54 @@ class FastActTest(CoreCase):
         self.assertEqual(self.rt.submitted, [])
 
 
+class PhraseActTest(CoreCase):
+    """口令点名的能力走快脑原来的路：准入、抢占、控制权、叫停都一样。"""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.arb = self.core.arbiter
+        self.arb.fast = FastBrain(self.core.catalog, phrases={"开始巡检": "body:sit", "结束巡检": "stop"})
+        self.rt.delay = 5
+
+    async def start(self):
+        self.core.senses.wake("kws", wake_id=41)
+        self.core.senses.hear("开始巡检。", via="voice", wake_id=41)
+        await self.until(lambda: self.rt.motion_active())
+        self.assertEqual(self.said, ["好的。"])
+        self.said.clear()
+
+    async def test_voice_starts_and_ends_it_without_the_planner(self):
+        await self.start()
+        self.core.senses.hear("结束巡检", via="voice")               # 没唤醒：和别的话一样不收
+        await self.until(lambda: not len(self.arb.inbox))
+        self.assertTrue(self.rt.motion_active())
+        self.core.senses.wake("kws", wake_id=42)
+        await self.until(lambda: not self.rt.motion_active())
+        self.core.senses.hear("结束巡检", via="voice", wake_id=42)   # 唤醒已经停下，照样要有一句回话
+        await self.until(lambda: self.said)
+        self.assertEqual(self.said, ["停下了。"])
+        self.assertEqual((len(self.rt.submitted), self.rt.stops, self.model.by("planning")), (1, [], []))
+
+    async def test_text_ends_it(self):
+        await self.start()
+        self.core.senses.hear("结束巡检")
+        await self.until(lambda: "停下了。" in self.said)
+        self.assertFalse(self.rt.motion_active())
+
+    async def test_says_why_it_cannot_be_used_now(self):
+        self.rt.set_available("sit", False, "请先退出导航")
+        await self.until(lambda: not self.core.catalog.get("body:sit").available)
+        self.core.senses.hear("开始巡检")
+        await self.until(lambda: self.said)
+        self.assertEqual(self.said, ["现在不能动：请先退出导航。"])
+        self.rt.set_owned(False)                                      # 控制权不在手里：先说这个
+        await self.until(lambda: not self.core.body.state.get("owned"))
+        self.core.senses.hear("开始巡检")
+        await self.until(lambda: len(self.said) == 2)
+        self.assertEqual(self.said[1], "现在不能动：控制权还没交给我。")
+        self.assertEqual(self.rt.submitted, [])
+
+
 class GateJudge:
     """答得慢的判断服务：测试放行才回答。"""
 
@@ -2185,6 +2233,8 @@ class ConfigTest(unittest.TestCase):
         misheard = core_mod.load_config({"fast": {"misheard": {"好下": "趴下"}}}).fast.misheard
         self.assertEqual(misheard, {"好下": "趴下"})
         self.assertEqual(core_mod.load_config({"fast": {"beyond": ["空翻", "倒立"]}}).fast.beyond, ["空翻", "倒立"])
+        phrases = {"跟着我": "body:follow", "别跟了": "stop"}
+        self.assertEqual(core_mod.load_config({"fast": {"phrases": phrases}}).fast.phrases, phrases)
         self.assertEqual(core_mod.load_config({}).fast.beyond, [], "不配就没有词表外动作这条规则")
         for raw, words in [
             ({"limits": {"stall_after_s": 20}}, "stall_again_s"),
@@ -2201,6 +2251,10 @@ class ConfigTest(unittest.TestCase):
             ({"fast": {"misheard": {"好下": "比个心"}}}, "不是快脑认得"),
             ({"fast": {"beyond": ["坐下"]}}, "本来就是"),
             ({"fast": {"beyond": [""]}}, "非空"),
+            ({"fast": {"phrases": {"坐下": "body:follow"}}}, "本来就是"),
+            ({"fast": {"phrases": {"跟着我": "follow"}}}, "能力 id"),
+            ({"fast": {"phrases": {"好的": "body:follow"}}}, "回答确认"),
+            ({"fast": {"phrases": {"好下。": "stop"}, "misheard": {"好下": "趴下"}}}, "听错表"),
             ({"fast": {"judge_threshold": 0.6}}, "不认识"),
             ({"fast": {"judge_intent_threshold": 2}}, "0～1"),
             ({"memory": {"keep_days": 0}}, "keep_days"),
